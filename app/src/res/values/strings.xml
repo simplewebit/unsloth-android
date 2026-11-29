@@ -64,7 +64,7 @@
     <string name="changelog_title">Changelog</string>
     <string name="close_changelog">Close</string>
     <!-- Novità della versione corrente: aggiornare a ogni nuova versione. -->
-    <string name="changelog_current">v3.5\n- Notification tap now opens the right chat directly (no waiting on the server thread list); banner in-app and notification from Android cancel each other.\n- In-app "reply ready" banner made lighter: smaller, tighter and more immediate.\n- Heads-up channel gen_done_v2: heads-up banner + sound above other apps for the reply-ready notification.\n- Version: 3.5 / versionCode 20 everywhere (manifest, APP_VERSION, Credits page).</string>
+    <string name="changelog_current">v3.6\n- Fix: banner "Generation started by another device" no longer appears on runs started from this phone (also recognized via POST /v1/chat/completions, used by the desktop and the SPA); the banner element is now reused, never recreated on each tick (no more flicker or spinner restarts).\n- Fix: the idle 3 s poll now also releases the composer lock, the retry box and the banner.\n- New feature: a reply with multiple versions now lands on the latest one automatically when a new version appears (new branch after a prompt regeneration, or opening a thread). The app clicks Next until the finale version, then navigation is free again; buttons disabled during a run are skipped.\n- Version: 3.6 / versionCode 22 everywhere (manifest, APP_VERSION, Credits page).</string>
 
     <!-- Log panel -->
     <string name="download_log">Download log</string>

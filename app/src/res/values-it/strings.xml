@@ -46,7 +46,7 @@
     <!-- Changelog (v3.2) -->
     <string name="changelog_title">Changelog</string>
     <string name="close_changelog">Chiudi</string>
-    <string name="changelog_current">v3.5\n- Tap notifica: apre la chat giusta subito (senza aspettare la lista thread dal server); banner in-app e notifica Android si cancellano a vicenda.\n- Banner in-app "risposta pronta": più piccolo e compatto, più immediato.\n- Canale heads-up gen_done_v2: heads-up banner + suono sopra le altre app per la notifica "risposta pronta".\n- Versione: 3.5 / versionCode 20 ovunque (manifest, APP_VERSION, pagina Credits).</string>
+    <string name="changelog_current">v3.6\n- Fix: il banner "Generazione avviata da altro dispositivo" non compare più per i run partiti da questo telefono (anche via POST /v1/chat/completions, usato da desktop e SPA); il banner si riusa e non si ricrea più a ogni tick (niente più lampeggio né restart dello spinner).\n- Fix: il polling inattivo di 3 s ora sblocca anche il blocco del composer, la box errore e il banner.\n- Nuova feature: una risposta con più versioni resta sulla versione finale quando ne appare una nuova (nuova versione del prompt dopo rigenerazione, o apertura del thread): l\'app clicca Next fino all\'ultima versione; una volta raggiunta, la navigazione manuale non è più bloccata; i tasti disabilitati durante un run vengono saltati.\n- Versione: 3.6 / versionCode 22 ovunque (manifest, APP_VERSION, pagina Credits).</string>
 
     <!-- Options panel -->
     <string name="options_title">Opzioni</string>

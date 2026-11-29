@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.6
+
+- Banner "Generation started by another device" no longer appears on runs started from this phone: the run source is now recognized via POST /v1/chat/completions (used by the desktop and the SPA) as well as chat-runs; the banner element is reused instead of recreated on each tick (no more flicker or spinner restarts).
+- Idle 3 s poll: releases the composer lock, the retry box and the banner.
+- New feature (branch picker): a reply with multiple versions now lands on the latest one automatically when a new version appears (new branch after a prompt regeneration, or opening a thread). The app clicks Next until the finale version; once reached, navigation is free again. Buttons disabled during a run are skipped.
+- Version: 3.6 / versionCode 22 everywhere (manifest, APP_VERSION, Credits page).
+
 ## 3.5
 
 - Notification tap opens the right chat directly: the app no longer waits for the server thread list before navigating (cold start now navigates immediately on page load; warm start already did), instead of staying frozen on the home page until the check completes.

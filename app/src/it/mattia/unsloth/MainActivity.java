@@ -293,7 +293,7 @@ public class MainActivity extends AppCompatActivity {
     private int mBlobChunkIndex;
     // Versione dell'app: incrementata a ogni build, usata nel check update
     // GitHub e nel User-Agent (non più mostrata a schermo).
-    static final String APP_VERSION = "3.5";
+    static final String APP_VERSION = "3.6";
 
     // v2: banner aggiornamento (check GitHub all'avvio, download nativo + install).
     private View updateBanner;
@@ -1005,15 +1005,35 @@ public class MainActivity extends AppCompatActivity {
                         }
                         // Studio avvia una generazione con POST /api/inference/chat-runs (crea il run).
                         // Il polling dei token e' /chat-runs/<id>/events?after=N; il cancel e' /chat-runs/<id>/cancel.
-                        if ("POST".equalsIgnoreCase(request.getMethod())
+                        // v3.5.1: l'inferenza puo' anche partire con POST /v1/chat/completions
+                        // (app desktop; e probabilmente la SPA mobile: 0 chat-runs e 106 /v1/chat/completions
+                        // nel log del 25/11). In entrambi i casi questo telefono ha avviato la generazione:
+                        // mGenStartMs ( finestra isRecentGen ) segna il tempo di avvio, e GenService,
+                        // che monitora solo i chat-runs, parte solo per il POST chat-runs.
+                        boolean isChatRunPost = "POST".equalsIgnoreCase(request.getMethod())
                                 && uStr.contains("/api/inference/chat-runs")
                                 && !uStr.contains("/events")
-                                && !uStr.contains("/cancel")) {
+                                && !uStr.contains("/cancel");
+                        boolean isV1CompletionPost = "POST".equalsIgnoreCase(request.getMethod())
+                                && uStr.contains("/v1/chat/completions")
+                                && !uStr.contains("/events")
+                                && !uStr.contains("/cancel");
+                        if (isChatRunPost || isV1CompletionPost) {
                             mGenStartMs = System.currentTimeMillis();
+                            // v3.5.1: persisto anche il timestamp: se il processo
+                            // viene ucciso a meta' run e l'app si riavvia, isRecentGen()
+                            // lo vede dai prefs e il run resta riconosciuto come mio.
+                            getSharedPreferences(PREFS, MODE_PRIVATE)
+                                    .edit().putLong("gen_start_ms", mGenStartMs).apply();
                             // La generazione parte ORA: avvio GenService subito
                             // (notifica persistente "generazione in corso" e
                             // keep-alive anche se l'app va in background).
-                            startGenServiceNow();
+                            // Solo per i chat-runs: un run /v1/chat/completions
+                            // non ha id chat-run da monitorare (GenService non
+                            // avrebbe niente da fare e smetterebbe subito).
+                            if (isChatRunPost) {
+                                startGenServiceNow();
+                            }
                         }
                         // Studio, dopo il POST chat-runs, fa polling
                         // /chat-runs/<runId>/events: quell'id e' il "run mio",
@@ -1061,6 +1081,7 @@ public class MainActivity extends AppCompatActivity {
                 injectUrlReporter();
                 injectComposerGuard();
                 injectWarningHider();
+                injectBranchLatestJs();
                 // v3.0: applica tema e palette alla pagina (best effort:
                 // anche se l'iniezione atterra nel documento precedente,
                 // localStorage e' per-origin e resta).
@@ -1083,6 +1104,9 @@ public class MainActivity extends AppCompatActivity {
                 // window.__unslothToastGuard evita i doppi.
                 new android.os.Handler(getMainLooper())
                         .postDelayed(MainActivity.this::injectWarningHider, 500);
+                // v3.5.1: il picker delle versioni, rileggo dopo la pagina vera.
+                new android.os.Handler(getMainLooper())
+                        .postDelayed(MainActivity.this::injectBranchLatestJs, 500);
                 // v3.0: backstop di tema e palette (doppia sicurezza sul
                 // localStorage dopo eventuali clearCache(true)).
                 new android.os.Handler(getMainLooper())
@@ -1094,6 +1118,7 @@ public class MainActivity extends AppCompatActivity {
                 mPageUrl = url;
                 syncTokensFromPage();
                 injectWarningHider();
+                injectBranchLatestJs();
                 // Banner in-app: se sto in chat del thread, sparisce.
                 if (!mResponseBannerThreadId.isEmpty() && mResponseBannerThreadId.equals(currentThreadId())) {
                     dismissResponseReadyBanner();
@@ -1147,6 +1172,10 @@ public class MainActivity extends AppCompatActivity {
         // l'app lo riconosce come "mio" (niente banner cross-client).
         mMyRunId = prefs.getString("my_run_id", null);
         mMyRunThreadId = prefs.getString("my_run_thread", null);
+        // v3.5.1: il timestamp di avvio persisto anche per i run /v1/chat/completions
+        // (che non hanno mostrato alcun id): ripristinare lo rende isRecentGen() vero
+        // anche se il processo e' stato ucciso a meta' run.
+        mGenStartMs = prefs.getLong("gen_start_ms", 0);
         setupNetworkCallback();
         String ip = prefs.getString("host", "");
         String ddns = prefs.getString("ddns", "");
@@ -3096,6 +3125,7 @@ public class MainActivity extends AppCompatActivity {
                             public void run() {
                                 setGenBanner(false);
                                 lockComposer(false);
+                                hideRetryBox(false);
                             }
                         });
                     }
@@ -3127,10 +3157,11 @@ public class MainActivity extends AppCompatActivity {
                         App.log("MIRROR: SSE del run esterno " + extId);
                         startMirrorSse(base, extId);
                     }
-                    // Banner e lock a ogni tick (idempotenti): se la prima
-                    // iniezione fallisce (pagina ancora in caricamento, JS
-                    // null) i tick successivi la ripetono; se Studio
-                    // re-render elimina il div, il tick dopo lo reinietta.
+                    // Banner e lock a ogni tick: setGenBanner riusa lo stesso
+                    // elemento (geometria ricalibrata, testo solo se cambiato)
+                    // e i tick successivi ripetono comunque la ripresa se la
+                    // prima iniezione fallisce (pagina in caricamento, JS
+                    // null) o Studio re-renderizza.
                     // hideRetryBox: finche' il run esterno e' attivo, nasconde
                     // il box errore "interrupted" della SPA (Retry inutile,
                     // darebbe 409 sul run in corso).
@@ -3144,6 +3175,27 @@ public class MainActivity extends AppCompatActivity {
                     });
                 }
             } else {
+                // v3.5.1: ripulita idempotente a ogni giro inattivo,
+                // indipendentemente da mRunActive: se banner/lock/hideRetryBox
+                // sono rimasti appiccicati (es. transizione non raggiunta o
+                // banner mostrato da una iniezione precedente) la pulizia la
+                // fa questo giro. Sette righe JS ogni 3 s in stato stazionario,
+                // economiche: senza banner/lock il JS e' un no-op.
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        setGenBanner(false);
+                        lockComposer(false);
+                        hideRetryBox(false);
+                    }
+                });
+
+                // Nessun run attivo: pulisco anche il timestamp di avvio
+                // (stale una volta che il run e' finito, altrimenti isRecentGen()
+                // continuerebbe a mostrare il run come "mio" per 10 minuti).
+                mGenStartMs = 0;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove("gen_start_ms").apply();
+
                 // Nessun run attivo. Se l'id del "run mio" era salvato, il run
                 // e' appena finito: lo azzero (conta solo mentre e' ancora
                 // attivo, per riconoscerlo come mio nel poll /active).
@@ -3289,8 +3341,9 @@ public class MainActivity extends AppCompatActivity {
     // rotazione. pointer-events:none: non intercetta i tocchi, la chat resta
     // visibile e scorribile; il blocco dell'invio lo fa lockComposer via JS.
     // Essendo nel DOM resta sotto la sidebar di Studio e sotto i pannelli
-    // nativi (drawer, Opzioni, Log, Credits). Re-iniettato a ogni tick del
-    // poller in caso di re-render di Studio.
+    // nativi (drawer, Opzioni, Log, Credits). v3.5.1: non piu' reiniettato a
+    // ogni tick: il banner resta un solo elemento riusato (si ricrea solo se
+    // Studio lo ha eliminato con un re-render).
     private void setGenBanner(boolean show) {
         if (mBtnRetry != null) mBtnRetry.setEnabled(!show);
         try {
@@ -3342,20 +3395,31 @@ public class MainActivity extends AppCompatActivity {
                         + "var bw=vw-2*rem;"
                         + "var bl=vwidth>0?vleft+(vwidth-bw)/2:(vw-bw)/2;"
                         + "var left=bl-cr.left,right=cr.right-(bl+bw);"
-                        + "var old=document.getElementById('unsloth-gen-banner');"
-                        + "if(old&&old.parentNode)old.parentNode.removeChild(old);"
-                        + "var b=document.createElement('div');b.id='unsloth-gen-banner';"
+                        + "var main='" + main + "';"
+                        + "var sub='" + sub + "';"
+                        + "// v3.5.1: il banner diventa un solo elemento riusato: niente removeChild,"
+                        + " niente restart dell'animazione spinner, niente fade opacity a ogni tick."
+                        + " Ricreato solo se assente (Studio ha re-renderizzato). Il testo si"
+                        + " aggiorna sui nodi esistenti via textContent (mai innerHTML), solo se"
+                        + " cambiato; la geometria si ricalcola a ogni tick."
+                        + "var b=document.getElementById('unsloth-gen-banner');"
+                        + "var created=false;"
+                        + "if(!b){"
+                        + "b=document.createElement('div');b.id='unsloth-gen-banner';"
                         + "b.innerHTML='<div class=\"unsloth-gen-spin\"><svg width=\"30\" height=\"30\" viewBox=\"0 0 24 24\" fill=\"none\">"
                         + "<path d=\"M21,12 A9,9 0 1 1 12,3\" stroke=\"#fff\" stroke-width=\"2.5\" stroke-linecap=\"round\"/></svg></div>"
-                        + "<div class=\"unsloth-gen-txt\"><div class=\"unsloth-gen-main\">" + main + "</div>"
-                        + "<div class=\"unsloth-gen-sub\">" + sub + "</div></div>';"
+                        + "<div class=\"unsloth-gen-txt\"><div class=\"unsloth-gen-main\"></div><div class=\"unsloth-gen-sub\"></div></div>';"
+                        + "c.appendChild(b);created=true;}"
+                        + "var mEl=b.querySelector('.unsloth-gen-main');"
+                        + "var sEl=b.querySelector('.unsloth-gen-sub');"
+                        + "if(mEl&&mEl.textContent!==main)mEl.textContent=main;"
+                        + "if(sEl&&sEl.textContent!==sub)sEl.textContent=sub;"
                         + "b.style.left=left+'px';"
                         + "b.style.right=right+'px';"
                         + "b.style.top='0px';"
                         + "b.style.height='100%';"
                         + "b.style.opacity='1';"
-                        + "c.appendChild(b);"
-                        + "window.__unslothGenBannerInfo=rr(b)+'|op='+getComputedStyle(b).opacity;"
+                        + "window.__unslothGenBannerInfo=rr(b)+'|op='+getComputedStyle(b).opacity+'|created='+created;"
                         + "return 'ok|info='+window.__unslothGenBannerInfo+'|c='+rr(c)+'|vp='+rr(vp)+'|rem='+Math.round(rem)+'|bw='+Math.round(bw)+'|lr='+Math.round(left)+','+Math.round(right);"
                         + "})();";
             } else {
@@ -4315,6 +4379,70 @@ public class MainActivity extends AppCompatActivity {
                         "window.__hiderSelfTestResult || 'no-result (pagina ricaricata?)'",
                         value -> App.log("TOAST-HIDER: self-test result=" + value)),
                 3000);
+    }
+
+    // v3.5.1: forza il picker delle versioni di una risposta a mostrare
+    // la versione finale (la piu' recente) ogni volta che ne appare una
+    // nuova (nuova versione di un prompt rigenerato, o apertura del thread).
+    // La SPA mostra 'i/n' (indice corrente / totale) e i tasti Prev/Next
+    // sono disabilitati durante un run. Un intervallo ogni 700 ms rileva
+    // le versioni nuove dal counter; una volta raggiunta la versione
+    // finale, Mattia puo' navigare liberamente e il forcing si ferma.
+    // La guardia window.__unslothBranchGuard evita i doppi nel documento.
+    private void injectBranchLatestJs() {
+        try {
+            String js = "(function(){" +
+                    "if (window.__unslothBranchGuard) return 'guard';" +
+                    "try {" +
+                    "if (!document.documentElement) return;" +
+                    "try { UnslothBridge.appLog('BRANCH-LATEST: installato su ' + location.href.slice(0, 80)); } catch (e) {}" +
+                    "var weak = new WeakMap();" +
+                    "function scan() {" +
+                    "  var roots = document.querySelectorAll('.aui-branch-picker-root');" +
+                    "  for (var i = 0; i < roots.length; i++) {" +
+                    "    var root = roots[i];" +
+                    "    var st = root.querySelector('.aui-branch-picker-state');" +
+                    "    var txt = st ? st.textContent.trim() : '';" +
+                    "    var parts = txt.split('/');" +
+                    "    var cur = parseInt(parts[0], 10);" +
+                    "    var total = parseInt(parts[1], 10);" +
+                    "    if (isNaN(cur) || isNaN(total) || total <= 1) continue;" +
+                    "    var s = weak.get(root);" +
+                    "    if (!s) {" +
+                    "      s = {n: total, force: true, clicks: 0};" +
+                    "      weak.set(root, s);" +
+                    "    } else if (total > s.n) {" +
+                    "      s.n = total;" +
+                    "      s.force = true;" +
+                    "      s.clicks = 0;" +
+                    "      weak.set(root, s);" +
+                    "    }" +
+                    "    if (!s.force) continue;" +
+                    "    if (cur >= total) { s.force = false; weak.set(root, s); continue; }" +
+                    "    var btn = null;" +
+                    "    var btns = root.querySelectorAll('button');" +
+                    "    for (var j = 0; j < btns.length; j++) {" +
+                    "      if (btns[j].getAttribute('aria-label') === 'Next') { btn = btns[j]; break; }" +
+                    "    }" +
+                    "    if (btn && !btn.disabled && s.clicks < 12) {" +
+                    "      btn.click();" +
+                    "      s.clicks++;" +
+                    "      weak.set(root, s);" +
+                    "    }" +
+                    "  }" +
+                    "}" +
+                    "var timer = setInterval(scan, 700);" +
+                    "window.__unslothBranchGuard = true;" +
+                    "window.__unslothBranchTimer = timer;" +
+                    "scan();" +
+                    "} catch (e) {" +
+                    "  try { UnslothBridge.appLog('BRANCH-LATEST: errore ' + e.message); } catch (err) {}" +
+                    "}" +
+                    "})();";
+            webView.evaluateJavascript(js, null);
+        } catch (Exception e) {
+            App.log("BRANCH-LATEST errore: " + e.getMessage());
+        }
     }
 
     private String nameFromDisposition(String disp) {
