@@ -19,7 +19,10 @@ public class KeepAliveService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int id) {
         createChannel();
-        startForeground(1, buildNotification());
+        // id 5: diverso da GenService (id 1) per non sostituire la notifica
+        // ongoing "generazione in corso" quando la keepalive parte
+        // durante una generazione.
+        startForeground(5, buildNotification());
         new Thread(() -> {
             try {
                 android.content.SharedPreferences p = getSharedPreferences("unsloth", MODE_PRIVATE);

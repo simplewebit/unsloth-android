@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.6.1
+
+- Fix: the ongoing "Generation in progress" notification (GenService, id 1) no longer stays up when the generation is over. Every exit path of the polling loop (generation completed, 12 consecutive failed polls, thread interrupt, no run detected for 3 polls, max timeout, process death) now cancels the notification and stops the service cleanly (cancel(1) + stopForeground(true) + stopSelf()); onDestroy also cancels id 1.
+- Fix: the keepalive service (alarm every 50 min) now uses notification id 5 instead of id 1, so it no longer swaps out the ongoing notification during a generation.
+- Version: 3.6.1 / versionCode 23 everywhere (manifest, APP_VERSION, Credits page).
+
 ## 3.6
 
 - Banner "Generation started by another device" no longer appears on runs started from this phone: the run source is now recognized via POST /v1/chat/completions (used by the desktop and the SPA) as well as chat-runs; the banner element is reused instead of recreated on each tick (no more flicker or spinner restarts).

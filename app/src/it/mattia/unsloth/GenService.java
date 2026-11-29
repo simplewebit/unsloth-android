@@ -42,6 +42,10 @@ public class GenService extends Service {
     private static final String CHAN_APPROVAL = "gen_approval_v1";
     private static final long MAX_MS = 2 * 60 * 60 * 1000L;
     private static final long POLL_MS = 5000;
+    // Cicli di polling consecutivi falliti prima di arrendersi: non tolleriamo
+    // 2 ore di notifica "generazione in corso" che non si controlla (rete giu'
+    // / token invalido); tolleriamo qualche errore transitorio (1-2 cicli).
+    private static final int MAX_POLL_ERRORS = 12;
 
     private volatile boolean mHadRun = false;
     private String mHost = "", mToken = "", mThreadId = "";
@@ -126,11 +130,13 @@ public class GenService extends Service {
         long start = System.currentTimeMillis();
         boolean hadRun = false;
         int emptyStreak = 0;
+        int pollErrors = 0;
         String sseRunId = null;
         while (!mStop && System.currentTimeMillis() - start < MAX_MS) {
             try {
                 JSONObject active = getJson(host + "/api/inference/chat-runs/active?threadId="
                         + java.net.URLEncoder.encode(threadId, "UTF-8"));
+                pollErrors = 0;
                 if (active != null) {
                     JSONArray runs = active.optJSONArray("runs");
                     if (runs != null && runs.length() > 0) {
@@ -175,15 +181,39 @@ public class GenService extends Service {
                 }
             } catch (Exception e) {
                 App.log("GEN: polling errore " + e.getMessage());
+                pollErrors++;
+                if (pollErrors >= MAX_POLL_ERRORS) {
+                    App.log("GEN: polling fallito per " + pollErrors + " cicli, stop");
+                    mStop = true;
+                    break;
+                }
             }
             try {
                 Thread.sleep(POLL_MS);
             } catch (InterruptedException e) {
-                return;
+                mStop = true;
+                break;
             }
         }
         if (!mStop) {
             App.log("GEN: timeout max, stop");
+        }
+        stopGenAndNotify();
+    }
+
+    // Ferma il monitor e cancella la notifica ongoing "generazione in corso":
+    // chiamata da tutti i percorsi di uscita del loop. stopForeground(true) +
+    // cancel(1) espliciti: la notifica ongoing non deve restare appesa anche
+    // se il service si ferma da solo o viene interrotto.
+    private void stopGenAndNotify() {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(1);
+        } catch (Exception ignored) {
+        }
+        try {
+            stopForeground(true);
+        } catch (Exception ignored) {
         }
         stopSelf();
     }
@@ -646,6 +676,11 @@ public class GenService extends Service {
     public void onDestroy() {
         mStop = true;
         if (mWorker != null) mWorker.interrupt();
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(1);
+        } catch (Exception ignored) {
+        }
         try {
             stopForeground(true);
         } catch (Exception e) {
