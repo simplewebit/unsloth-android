@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.7
+
+- Fix: phantom reply-ready notification/banner - if the run belongs to another session (e.g. started from the PC) that was not launched by this app, the app now checks /api/inference/active-generations (SYNC fallback: thread_id match or count > 0 with an empty tid) and no longer declares the run "done"; pollActiveRuns also recognizes the case via myByTs (threadStartMs vs mGenStartMs). No more false notifications.
+- Fix: runs started on the PC - the "Generation started by another device" banner stays and locks the composer; it now shows a throttled live preview of the last reasoning/text (220 chars) instead of only the steps; step text is no longer used for the preview.
+- Fix: no reload on tapping the confirmation notification or on re-entering the chat after the screen was off - just re-enter (30/11).
+- Fix: WiFi not at home -> automatic switch to the DDNS after 30 s (or immediately on a quick failure) (29/11).
+- Fix: banner font colors verified in dark mode (theme-independent white text on green gradient; native banners fixed with values-night).
+- Fix: the Studio page no longer stays in dark after a reload/refresh: the app now also applies the dark/light class and colorScheme (theme-boot.js wrote them only at first paint).
+- Fix: keyboard stays closed on chat entry AND on in-page chat switch (the composer lock re-arms on every /chat navigation), but any user tap on the composer breaks the lock and the IME opens normally. The app no longer forces SOFT_INPUT_STATE_HIDDEN.
+- Version: 3.7 / versionCode 24 everywhere (manifest, APP_VERSION, Credits page, changelog_current IT/EN).
+
 ## 3.6.1
 
 - Fix: the ongoing "Generation in progress" notification (GenService, id 1) no longer stays up when the generation is over. Every exit path of the polling loop (generation completed, 12 consecutive failed polls, thread interrupt, no run detected for 3 polls, max timeout, process death) now cancels the notification and stops the service cleanly (cancel(1) + stopForeground(true) + stopSelf()); onDestroy also cancels id 1.

@@ -4,10 +4,12 @@ Regole fisse che valgono **ogni volta che arriva una versione nuova** (date da M
 Ordine dei passi: 1 → 2 → (attendo l'ok di Mattia) → 3. Non salto nessun passo.
 
 ## 1. Numero di versione dappertutto nel codice
-Quando cambio versione, la metto in questi tre punti (nessuno escluso):
-- `app/src/it/mattia/unsloth/MainActivity.java`: `APP_VERSION = "X.Y"` (la mostra in basso a destra).
+Quando cambio versione, la metto in questi punti (nessuno escluso):
 - `app/src/AndroidManifest.xml`: `android:versionName="X.Y"` e `android:versionCode` incrementato di 1.
-- Pagina Credits in `app/src/res/layout/activity_main.xml`: testo della versione hardcoded sotto il logo.
+- `app/src/it/mattia/unsloth/MainActivity.java`: `APP_VERSION = "X.Y"`.
+- `app/src/res/values/strings.xml` e `app/src/res/values-it/strings.xml`: `changelog_current` (EN con `\"` per gli apici, IT con `\'` per gli apostrofi).
+- `CHANGELOG.md`: nuova sezione in cima (in inglese da v3.7).
+- Pagina Credits: il testo versione e' dinamico — `creditVersion.setText("v" + APP_VERSION)` in `MainActivity.java`; nel layout non ci sono versioni hardcoded da toccare.
 
 Dopo la build verifico sempre: `aapt2 dump xmltree <apk> --file AndroidManifest.xml` (deve mostrare versionName/versionCode giusti) e SHA-256 dell'APK.
 

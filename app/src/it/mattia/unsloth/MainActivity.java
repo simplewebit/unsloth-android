@@ -188,6 +188,14 @@ public class MainActivity extends AppCompatActivity {
     // al banner "risposta pronta" per mostrare il thread giusto anche se
     // il lettore cambia chat mentre il run e' in corso.
     private volatile String mMyRunThreadId = null;
+    // v3.6.2: anteprima del ragionamento di un run esterno senza SSE (partito
+    // dal desktop, senza chat-run): testo dell'ultimo messaggio assistant nel
+    // thread, mostrato nel banner come segno che il sistema sta ragionando.
+    private volatile String mPreviewText = "";
+    // v3.6.2: ultimo timestamp di fetch della anteprima (throttle).
+    private volatile long mPreviewFetchMs = 0;
+    // v3.6.2: thread associato all'anteprima (reset al cambio thread).
+    private volatile String mPreviewThreadId = "";
     // Thread per cui ripristinare lo scroll all'avvio (ultimo thread ripreso).
     private volatile String mScrollRestoreThread = null;
     // Timestamp del ultimo onPause: serve a capire se la generazione e' finita
@@ -198,10 +206,114 @@ public class MainActivity extends AppCompatActivity {
     private volatile long mGenResyncTs = 0;
     // Ultimo resync generale (cooldown): evita reload a raffica tra trigger diversi.
     private volatile long mLastResyncTs = 0;
+    // 29/11: watchdog WiFi per il fallback DDNS.
+    private android.os.Handler mLoadWatchdogHandler;
+    private Runnable mLoadWatchdogRunnable;
 
     private boolean isRecentGen() {
         return mGenStartMs != 0 && (System.currentTimeMillis() - mGenStartMs) < GEN_WINDOW_MS;
     }
+    // Helper condiviso tra onCreate/onNewIntent/onResume (30/11): il tap sulle
+    // notifiche "risposta pronta" (done) e di conferma utente (approval) non
+    // ricarica la pagina al rientro; le altre (ongoing, restart, download)
+    // ricaricano la pagina come prima.
+    private static boolean isReentryNoReload(String notifType) {
+        return "done".equals(notifType) || "approval".equals(notifType);
+    }
+
+    // 29/11: WiFi non di casa -> DDNS automatico dopo 30 s di tentativo di
+    // caricare la pagina via IP configurato.
+    private static final long WIFI_IP_ATTEMPT_MS = 30000L;
+
+    // Host di una URL (es. "http://192.168.50.62:8888/chat" -> "192.168.50.62").
+    private static String hostFromUrl(String url) {
+        try {
+            java.net.URL u = new java.net.URL(url);
+            return u.getHost() == null ? "" : u.getHost();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    // Host configurato dalle prefs (default "").
+    private String configuredHost(String key) {
+        try {
+            String s = getSharedPreferences(PREFS, MODE_PRIVATE).getString(key, "");
+            return s == null ? "" : s;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    // Porta configurata dalle prefs (default "8888").
+    private String configuredPort() {
+        try {
+            String p = getSharedPreferences(PREFS, MODE_PRIVATE).getString("port", "8888");
+            return (p == null || p.isEmpty()) ? "8888" : p;
+        } catch (Exception e) {
+            return "8888";
+        }
+    }
+
+    // Carica l'URL con watchdog WiFi: solo se l'URL punta all'IP locale
+    // configurato e il DDNS e' compilato, dopo 30 s di carico impossibile la
+    // pagina passa automaticamente al DDNS. Cancello il watchdog a pagina
+    // finita, a errore e in onDestroy. Non usato per navigazione in-app.
+    private void loadWithWiFiWatchdog(String url) {
+        cancelWiFiWatchdog();
+        final String host = hostFromUrl(url);
+        final String ip = configuredHost("host");
+        final String ddns = configuredHost("ddns");
+        if (!ip.isEmpty() && host.equals(ip) && !ddns.isEmpty()) {
+            mLoadWatchdogHandler = new android.os.Handler(getMainLooper());
+            mLoadWatchdogRunnable = () -> onWiFiWatchdogFire(url);
+            mLoadWatchdogHandler.postDelayed(mLoadWatchdogRunnable, WIFI_IP_ATTEMPT_MS);
+        }
+        if (url != null && !url.isEmpty()) {
+            webView.loadUrl(url);
+        }
+    }
+
+    private void cancelWiFiWatchdog() {
+        if (mLoadWatchdogHandler != null && mLoadWatchdogRunnable != null) {
+            mLoadWatchdogHandler.removeCallbacks(mLoadWatchdogRunnable);
+            mLoadWatchdogRunnable = null;
+        }
+    }
+
+    private void onWiFiWatchdogFire(String url) {
+        mLoadWatchdogRunnable = null;
+        String ip = configuredHost("host");
+        String ddns = configuredHost("ddns");
+        String host = hostFromUrl(url);
+        if (!ip.isEmpty() && host.equals(ip) && !ddns.isEmpty()) {
+            App.log("WIFI-DDNS: watchdog scatto su " + url + " -> fallback DDNS " + ddns);
+            tryFallbackToDdns();
+        }
+    }
+
+    // Prova il fallback al DDNS quando l'IP configurato non risponde.
+    // Ritorna true se il fallback e' stato impostato e eseguito.
+    private boolean tryFallbackToDdns() {
+        String ip = configuredHost("host");
+        String ddns = configuredHost("ddns");
+        if (ip.isEmpty() || ddns.isEmpty()) return false;
+        String host = hostFromUrl(webView.getUrl() == null ? currentUrl : webView.getUrl());
+        if (!host.equals(ip)) return false;
+        String port = configuredPort();
+        String base = App.baseUrl(ddns, port);
+        App.log("WIFI-DDNS: fallback " + ip + " -> " + base);
+        cancelWiFiWatchdog();
+        errorPanel.setVisibility(View.GONE);
+        logPanel.setVisibility(View.GONE);
+        mErrorActive = false;
+        webView.setVisibility(View.VISIBLE);
+        currentUrl = base;
+        updateBar();
+        webView.loadUrl(base);
+        return true;
+    }
+
     // All'avvio: aprire da solo il thread più recente dal server (una volta per connessione).
     // Pending sidebar-open dopo una nuova chat nata da una pagina non-chat (ts).
     private volatile long mAutoOpenSidebarTs = 0;
@@ -229,9 +341,9 @@ public class MainActivity extends AppCompatActivity {
     // openLiveThread). Per il resume dell'ultimo thread (mLastThread)
     // resta il flusso con verifica.
     private volatile boolean mTargetFromNotification = false;
-    // 3.5: solo il tap sulla notifica "risposta pronta"
-    // (extra "notifType" = "done") al rientro NON ricarica la chat (nessun reload
-    // "generazione finita"). Dalle altre notifiche il tap ricarica la pagina.
+    // 3.5 + 30/11: il tap sulle notifiche "risposta pronta" (done) e di
+    // conferma utente (approval) al rientro NON ricarica la chat (nessun
+    // reload "generazione finita"). Dalle altre notifiche il tap ricarica.
     private volatile boolean mReentryViaNotification = false;
     // URL della pagina in cui e' partito l'ultimo heal: dopo il refresh
     // ricarico questa pagina (la chat corrente), non la pagina base.
@@ -293,7 +405,7 @@ public class MainActivity extends AppCompatActivity {
     private int mBlobChunkIndex;
     // Versione dell'app: incrementata a ogni build, usata nel check update
     // GitHub e nel User-Agent (non più mostrata a schermo).
-    static final String APP_VERSION = "3.6.1";
+    static final String APP_VERSION = "3.7";
 
     // v2: banner aggiornamento (check GitHub all'avvio, download nativo + install).
     private View updateBanner;
@@ -358,13 +470,13 @@ public class MainActivity extends AppCompatActivity {
         mPalette = getSharedPreferences(PREFS, MODE_PRIVATE).getString("palette", "standard");
         if (mPalette == null) mPalette = "standard";
         // Se l'avvio viene dal tap sulla notifica, l'intent porta l'extra
-        // "threadId": all'avvio si apre quella chat. Solo la notifica
-        // "risposta pronta" (extra "notifType" = "done") apre la chat senza
+        // "threadId": all'avvio si apre quella chat. Le notifiche "risposta
+        // pronta" (done) e di conferma utente (approval) aprono la chat senza
         // ricaricare la pagina; dalle altre notifiche il tap ricarica.
         try {
             Intent li = getIntent();
             if (li != null) {
-                mReentryViaNotification = "done".equals(li.getStringExtra("notifType"));
+                mReentryViaNotification = isReentryNoReload(li.getStringExtra("notifType"));
                 String tt = li.getStringExtra("threadId");
                 if (tt != null && !tt.isEmpty()) {
                     mTargetThreadId = tt;
@@ -915,7 +1027,7 @@ public class MainActivity extends AppCompatActivity {
             if (u == null) return;
             App.log("RELOAD: pagina corrente senza cache " + u);
             webView.clearCache(true);
-            webView.loadUrl(u);
+            loadWithWiFiWatchdog(u);
         });
 
         Button btnConnect = findViewById(R.id.btn_connect);
@@ -938,7 +1050,7 @@ public class MainActivity extends AppCompatActivity {
                 logPanel.setVisibility(View.GONE);
                 webView.setVisibility(View.VISIBLE);
                 updateBar();
-                webView.loadUrl(currentUrl);
+                loadWithWiFiWatchdog(currentUrl);
             }
         });
 
@@ -1020,11 +1132,17 @@ public class MainActivity extends AppCompatActivity {
                                 && !uStr.contains("/cancel");
                         if (isChatRunPost || isV1CompletionPost) {
                             mGenStartMs = System.currentTimeMillis();
+                            // v3.6.2: il thread in cui parte la generazione (anche
+                            // per i run /v1/chat/completions, che non passano dal
+                            // polling /events): serve al riconoscimento "mio" nel
+                            // poll e al banner "risposta pronta" quando il run e' in corso.
+                            mMyRunThreadId = currentThreadId();
                             // v3.5.1: persisto anche il timestamp: se il processo
                             // viene ucciso a meta' run e l'app si riavvia, isRecentGen()
                             // lo vede dai prefs e il run resta riconosciuto come mio.
                             getSharedPreferences(PREFS, MODE_PRIVATE)
-                                    .edit().putLong("gen_start_ms", mGenStartMs).apply();
+                                    .edit().putLong("gen_start_ms", mGenStartMs)
+                                    .putString("my_run_thread", mMyRunThreadId).apply();
                             // La generazione parte ORA: avvio GenService subito
                             // (notifica persistente "generazione in corso" e
                             // keep-alive anche se l'app va in background).
@@ -1067,6 +1185,10 @@ public class MainActivity extends AppCompatActivity {
                 App.log("onReceivedError: mainFrame=" + request.isForMainFrame()
                         + " desc=" + (error != null && error.getDescription() != null ? error.getDescription() : "null"));
                 if (request.isForMainFrame()) {
+                    cancelWiFiWatchdog();
+                    // WiFi non di casa: se l'IP configurato non risponde,
+                    // passa automaticamente al DDNS (niente pannello errore).
+                    if (tryFallbackToDdns()) return;
                     showError(error);
                 }
             }
@@ -1116,6 +1238,7 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 mPageUrl = url;
+                cancelWiFiWatchdog();
                 syncTokensFromPage();
                 injectWarningHider();
                 injectBranchLatestJs();
@@ -1823,7 +1946,7 @@ public class MainActivity extends AppCompatActivity {
                                 }
                             }
                             App.log("RETE-SWITCH: reload URL=" + newUrl);
-                            webView.loadUrl(newUrl);
+                            loadWithWiFiWatchdog(newUrl);
                         } catch (Exception e) {
                             App.log("RETE-SWITCH: errore reload " + e.getMessage());
                         }
@@ -1913,7 +2036,7 @@ public class MainActivity extends AppCompatActivity {
         updateBar();
         // Se l'app era solo in secondo piano il processo e' ancora vivo e
         // onResume la mantiene sulla chat corrente senza riaprire nulla.
-        webView.loadUrl(currentUrl);
+        loadWithWiFiWatchdog(currentUrl);
         // v2: all'avvio verifica se su GitHub c'è una release più recente.
         checkForNewVersion();
     }
@@ -2464,10 +2587,6 @@ public class MainActivity extends AppCompatActivity {
         // v3.1: al rientro nella chat la tastiera soft e' sempre chiusa:
         // tolgo quella eventualmente aperta e evito che si riapra da sola
         // quando l'activity torna in primo piano con un input in focus.
-        try {
-            getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
-        } catch (Exception ignored) {
-        }
         hideKeyboard();
         if (mPageUrl != null && mPageUrl.contains("/chat")) lockKeyboardSoon(); // v3.3: chiusa anche se la SPA rifocalizza il composer
         else hideKeyboardSoon();
@@ -2493,42 +2612,33 @@ public class MainActivity extends AppCompatActivity {
         // e niente svuotamento IndexedDB): altrimenti distruggiamo la chat in
         // corso e al rientro si torna alla home con "retry". La pagina WebView
         // conserva il suo stato; la generazione, se viva, e' gia' mostrata o
-        // continua a streaming. Ricarico solo se non stavo generando.
+        // continua a streaming. Dal rientro (notifica done/approval o schermo
+        // spento -> riacceso) NON ricarichiamo mai.
         boolean wasGenerating = isRecentGen();
         if (mWasSuspended) {
             mWasSuspended = false;
             // Rientro da notifica (tap, extra "threadId"): nessun reload.
             boolean entryViaNotification = mReentryViaNotification;
             mReentryViaNotification = false;
-            long doneTs = 0;
-            try {
-                doneTs = getSharedPreferences(PREFS, MODE_PRIVATE).getLong("gen_done_ts", 0);
-            } catch (Exception e) {
-            }
             if (!wasGenerating) {
                 // Niente resync automatico al rientro: resto sulla chat senza
                 // ricaricarla. Se serve a ricaricare c'e' il tasto refresh
                 // nella barra in alto.
                 App.log("onResume: niente resync, resto sulla chat");
-            } else if (doneTs > 0 && !entryViaNotification) {
-                // Il service ha segnato il completamento (mentre eravamo via,
-                // o gia' prima): ricarico la chat dal server. Non riavvio il
-                // service: onStartCommand farebbe cancel(2) e cancellerebbe
-                // la notifica "risposta pronta".
-                genFinitaResync();
-            } else if (doneTs > 0) {
-                // Rientro da notifica: niente reload. Il service non viene
-                // avviato (farebbe cancel(2) sulla notifica "risposta pronta").
+            } else if (entryViaNotification) {
+                // Rientro da notifica (done/approval): niente reload, niente
+                // service. onStartCommand farebbe cancel(2) sulla notifica
+                // "risposta pronta".
                 App.log("onResume: rientro da notifica, niente reload");
             } else {
                 // Race coperta: il POST chat-runs puo' essere arrivato in
                 // background dopo onPause, quando startGenServiceNow non poteva
                 // partire il FGS (ForegroundServiceStartNotAllowedException).
                 // Al rientro l'app e' in primo piano: riprovo l'avvio del service
-                // e poi verifico lo stato della generazione (niente reload se
-                // il rientro e' stato da una notifica).
+                // e poi verifico lo stato della generazione. entryViaNotification=true
+                // qui (schermo offline -> riacceso): genFinitaResync non scatta mai.
                 startGenServiceNow();
-                checkGenStatusAndResync(entryViaNotification);
+                checkGenStatusAndResync(true);
             }
         }
         startRunPolling();
@@ -2606,12 +2716,12 @@ public class MainActivity extends AppCompatActivity {
         super.onNewIntent(intent);
         try {
             if (intent != null && currentUrl != null) {
-                // 3.5: solo la notifica "risposta pronta" (extra "notifType" =
-                // "done") apre la chat senza ricaricare la pagina (nessuna
-                // genFinitaResync al rientro). Dalle altre notifiche (conferma
-                // utente, ongoing "generazione in corso", restart, download)
+                // 3.5 + 30/11: solo le notifiche "risposta pronta" (done) e di
+                // conferma utente (approval) aprono la chat senza ricaricare
+                // la pagina (nessuna genFinitaResync al rientro). Dalle altre
+                // notifiche (ongoing "generazione in corso", restart, download)
                 // il tap ricarica la pagina come prima.
-                mReentryViaNotification = "done".equals(intent.getStringExtra("notifType"));
+                mReentryViaNotification = isReentryNoReload(intent.getStringExtra("notifType"));
                 String tt = intent.getStringExtra("threadId");
                 if (tt != null && !tt.isEmpty()) {
                     final String fid = tt;
@@ -2774,11 +2884,6 @@ public class MainActivity extends AppCompatActivity {
         final long[] delays = {250L, 900L, 2000L};
         for (long d : delays) {
             new android.os.Handler(getMainLooper()).postDelayed(() -> {
-                try {
-                    getWindow().setSoftInputMode(
-                            WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
-                } catch (Exception ignored) {
-                }
                 hideKeyboard();
                 try {
                     webView.evaluateJavascript("try {"
@@ -2795,16 +2900,13 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    // v3.3: chiusura aggressiva della tastiera al rientro in chat. La SPA
-    // rifocalizza il composer anche con ritardo (e cambia chat in-page,
-    // senza onPageFinished): armiamo un lock di 5 s. Un focusin listener
-    // iniettato in JS blura subito qualsiasi input/textarea che entra in
-    // focus fino alla scadenza. Dopo la scadenza la tastiera si riapre.
-    // Il lock si arma anche in-page via rp() in injectUrlReporter.
+    // v3.3/3.7: chiusura rapida della tastiera al rientro in chat. La SPA
+    // rifocalizza il composer anche con ritardo: un focusin listener iniettato
+    // in JS blura input/textarea che entrano in focus fino alla scadenza.
+    // 1,5 s: breve e non blocca la scrittura al tap del composer.
     private void lockKeyboardSoon() {
-        hideKeyboardSoon();
         try {
-            webView.evaluateJavascript("try { if (window.__armKbLock) window.__armKbLock(5000); } catch(e) {}", null);
+            hideKeyboard();
         } catch (Exception ignored) {
         }
     }
@@ -2880,15 +2982,55 @@ public class MainActivity extends AppCompatActivity {
                     while ((line = r.readLine()) != null) sb.append(line);
                     org.json.JSONObject j = new org.json.JSONObject(sb.toString());
                     org.json.JSONArray runs = j.optJSONArray("runs");
-                    final boolean active = runs != null && runs.length() > 0;
+                    boolean active = runs != null && runs.length() > 0;
+                    // v3.6.2: i run avviati dal desktop non hanno chat-run
+                    // (/chat-runs/active e' vuoto): l'unica conferma che e'
+                    // ancora attivo e' /api/inference/active-generations.
+                    // Senza questo il check dichiarerebbe "finita" mentre il
+                    // desktop sta generando: banner "risposta pronta" per errore.
+                    if (!active) {
+                        try {
+                            java.net.URL gu = new java.net.URL(base + "/api/inference/active-generations");
+                            java.net.HttpURLConnection gc = (java.net.HttpURLConnection) gu.openConnection();
+                            gc.setRequestProperty("Authorization", "Bearer " + tok);
+                            gc.setConnectTimeout(15000);
+                            gc.setReadTimeout(20000);
+                            if (gc.getResponseCode() == 200) {
+                                java.io.BufferedReader gr = new java.io.BufferedReader(
+                                        new java.io.InputStreamReader(gc.getInputStream(), "UTF-8"));
+                                StringBuilder gsb = new StringBuilder();
+                                String gl;
+                                while ((gl = gr.readLine()) != null) gsb.append(gl);
+                                org.json.JSONObject gj = new org.json.JSONObject(gsb.toString());
+                                org.json.JSONArray gens = gj.optJSONArray("active");
+                                if (gens != null) {
+                                    for (int gi = 0; gi < gens.length(); gi++) {
+                                        org.json.JSONObject g = gens.optJSONObject(gi);
+                                        if (g == null) continue;
+                                        String gt = g.optString("thread_id", "");
+                                        if (!tid.isEmpty() && tid.equals(gt)) { active = true; break; }
+                                    }
+                                }
+                                if (!active && tid.isEmpty()) {
+                                    // Nessun thread noto: qualsiasi run attivo
+                                    // conta (il backend elenca ogni run).
+                                    active = gj.optInt("count", 0) > 0;
+                                }
+                            }
+                            gc.disconnect();
+                        } catch (Exception e2) {
+                            App.log("SYNC: active-generations errore " + e2.getMessage());
+                        }
+                    }
+                    final boolean finalActive = active;
                     // v3.1: se la generazione e' finita, leggo il titolo del
                     // thread cosi' la notifica "risposta pronta" mostra il nome
                     // della sessione (come fa GenService).
-                    final String title = active ? "" : fetchThreadTitle(base, tok, tid);
+                    final String title = finalActive ? "" : fetchThreadTitle(base, tok, tid);
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
-                            if (active) {
+                            if (finalActive) {
                                 App.log("SYNC: generazione ancora attiva, Studio si riconnette");
                             } else {
                                 // Generazione finita mentre eravamo via e il service
@@ -3073,6 +3215,7 @@ public class MainActivity extends AppCompatActivity {
             boolean genThreadMatch = false;
             boolean anyGen = false;
             boolean myGen = false;
+            long threadStartMs = -1;
             java.net.HttpURLConnection gc = null;
             try {
                 java.net.URL gu = new java.net.URL(base + "/api/inference/active-generations");
@@ -3097,7 +3240,13 @@ public class MainActivity extends AppCompatActivity {
                             if (g == null) continue;
                             String gt = g.optString("thread_id", "");
                             String grid = g.optString("run_id", "");
-                            if (!tid.isEmpty() && tid.equals(gt)) genThreadMatch = true;
+                            if (!tid.isEmpty() && tid.equals(gt)) {
+                                genThreadMatch = true;
+                                // v3.6.2: started_at (secondi) del run attivo in
+                                // questo thread, per distinguere il run mio da
+                                // uno avviato da un altro dispositivo.
+                                threadStartMs = (long) (g.optDouble("started_at", 0.0) * 1000L);
+                            }
                             if (!grid.isEmpty() && mId != null && mId.equals(grid)) myGen = true;
                         }
                     }
@@ -3112,7 +3261,16 @@ public class MainActivity extends AppCompatActivity {
             }
             final boolean active = chatActive || genThreadMatch || anyGen;
             if (active) {
-                if (isMyRun(runs) || isRecentGen() || myGen) {
+                // v3.6.2: il timestamp persistito (v3.5.1) e' solo un suggerimento.
+                // Un run attivo in questo thread puo' essere nato da un altro
+                // dispositivo (timestamp stale di un run mio appena finito): il
+                // run e' "mio" solo se il server dice che e' nato entro 5 s
+                // dall'avvio da questo telefono (oppure id == mMyRunId).
+                final boolean myById = isMyRun(runs) || myGen;
+                final boolean myByTs = !myById && isRecentGen()
+                        && mMyRunThreadId != null && mMyRunThreadId.equals(tid)
+                        && threadStartMs > 0 && threadStartMs <= mGenStartMs + 5000L;
+                if (myById || myByTs) {
                     // Run avviato da questo telefono (id == mMyRunId oppure
                     // partenza recente): il UI di Studio lo mostra gia' in
                     // corso, niente blocco: l'input resta libero e i messaggi
@@ -3150,12 +3308,24 @@ public class MainActivity extends AppCompatActivity {
                         org.json.JSONObject first = runs.optJSONObject(0);
                         if (first != null) extId = first.optString("id", "");
                     }
-                    if (!extId.isEmpty() && !extId.equals(mMirrorRunId)) {
-                        mMirrorAfter = 0;
-                        synchronized (mMirrorText) { mMirrorText.setLength(0); }
-                        mMirrorRunId = extId;
-                        App.log("MIRROR: SSE del run esterno " + extId);
-                        startMirrorSse(base, extId);
+                    if (!extId.isEmpty()) {
+                        if (!extId.equals(mMirrorRunId)) {
+                            mMirrorAfter = 0;
+                            synchronized (mMirrorText) { mMirrorText.setLength(0); }
+                            mMirrorRunId = extId;
+                            App.log("MIRROR: SSE del run esterno " + extId);
+                            startMirrorSse(base, extId);
+                        }
+                    } else {
+                        // v3.6.2: run esterno senza chat-run (partito dal desktop):
+                        // il thread non e' streammabile; scarto il mirror e leggo
+                        // l'anteprima live dal thread per il banner (segno che il
+                        // sistema sta ragionando).
+                        if (mMirrorRunId != null) {
+                            stopMirror();
+                            App.log("MIRROR: rimosso (run senza chat-run)");
+                        }
+                        pollThreadMessagePreview(base, tok, tid);
                     }
                     // Banner e lock a ogni tick: setGenBanner riusa lo stesso
                     // elemento (geometria ricalibrata, testo solo se cambiato)
@@ -3195,6 +3365,8 @@ public class MainActivity extends AppCompatActivity {
                 // continuerebbe a mostrare il run come "mio" per 10 minuti).
                 mGenStartMs = 0;
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove("gen_start_ms").apply();
+                mPreviewText = "";
+                mPreviewThreadId = "";
 
                 // Nessun run attivo. Se l'id del "run mio" era salvato, il run
                 // e' appena finito: lo azzero (conta solo mentre e' ancora
@@ -3232,6 +3404,8 @@ public class MainActivity extends AppCompatActivity {
                     mRunActive = false;
                     mSawActiveThread = "";
                     stopMirror();
+                    mPreviewText = "";
+                    mPreviewThreadId = "";
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
@@ -3249,6 +3423,8 @@ public class MainActivity extends AppCompatActivity {
                     mRunActive = false;
                     mSawActiveThread = "";
                     stopMirror();
+                    mPreviewText = "";
+                    mPreviewThreadId = "";
                     if (wasMyRun) {
                         App.log("RUN-POLL: mio run finito, niente resync");
                         runOnUiThread(new Runnable() {
@@ -3354,15 +3530,24 @@ public class MainActivity extends AppCompatActivity {
                 // la riga sotto e' la preview del testo generato (ultimi 220
                 // caratteri, ridotta a una riga), non "Attendi".
                 String sub = jsEsc(getString(R.string.gen_wait));
+                // v2.7: se il banner mostra il mirroring di un run esterno, la
+                // riga sotto e' la preview del testo generato (ultimi 220 caratteri,
+                // ridotta a una riga), non "Attendi".
+                // v3.6.2: run esterno senza chat-run (desktop): l'anteprima arriva
+                // dal thread (pollThreadMessagePreview), non dall'SSE.
+                String preview = "";
                 if (mMirrorRunId != null) {
                     synchronized (mMirrorText) {
                         int len = mMirrorText.length();
-                        if (len > 0) {
-                            String t = mMirrorText.substring(len > 220 ? len - 220 : 0, len);
-                            t = t.replace("\n", " ").replace("\r", " ");
-                            sub = jsEsc(t);
-                        }
+                        if (len > 0) preview = mMirrorText.substring(len > 220 ? len - 220 : 0, len);
                     }
+                }
+                if (preview.isEmpty() && mPreviewText != null && !mPreviewText.isEmpty()) {
+                    preview = mPreviewText;
+                }
+                if (!preview.isEmpty()) {
+                    preview = preview.replace("\n", " ").replace("\r", " ");
+                    sub = jsEsc(preview);
                 }
                 js = "(function(){"
                         + "if(!window.__unslothGenStyle){"
@@ -3495,6 +3680,66 @@ public class MainActivity extends AppCompatActivity {
     // v2.7: chiude il mirroring: ferma il thread SSE, azzera l'id del run
     // e svuota il testo. Idempotente: viene chiamato anche quando non c'e'
     // niente da chiudere (run "mio", cambio di thread), lascia stato pulito.
+    // v3.6.2: anteprima live del ragionamento di un run esterno senza SSE
+    // (partito dal desktop, senza chat-run): interroga
+    // GET /api/chat/threads/<tid>/messages?limit=2 e mostra nel banner il
+    // testo del ragionamento (o il testo) dell'ultimo messaggio assistant,
+    // come segno che il sistema sta ragionando. Throttle: massimo una
+    // fetch ogni 1.5 s. Reset al cambio di thread.
+    private void pollThreadMessagePreview(final String base, final String tok, final String tid) {
+        if (tid == null || tid.isEmpty()) return;
+        if (mPreviewThreadId != null && !mPreviewThreadId.equals(tid)) {
+            mPreviewText = "";
+        }
+        mPreviewThreadId = tid;
+        long now = System.currentTimeMillis();
+        if (now - mPreviewFetchMs < 1500L) return;
+        mPreviewFetchMs = now;
+        try {
+            java.net.URL u = new java.net.URL(base + "/api/chat/threads/"
+                    + java.net.URLEncoder.encode(tid, "UTF-8") + "/messages?limit=2");
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection) u.openConnection();
+            c.setRequestProperty("Authorization", "Bearer " + tok);
+            c.setConnectTimeout(5000);
+            c.setReadTimeout(8000);
+            if (c.getResponseCode() != 200) { mPreviewText = ""; return; }
+            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(c.getInputStream(), "UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = r.readLine()) != null) sb.append(line);
+            r.close();
+            final org.json.JSONObject j = new org.json.JSONObject(sb.toString());
+            final org.json.JSONArray msgs = j.optJSONArray("messages");
+            if (msgs == null || msgs.length() == 0) { mPreviewText = ""; return; }
+            final org.json.JSONObject m = msgs.optJSONObject(msgs.length() - 1);
+            if (m == null) { mPreviewText = ""; return; }
+            if (!"assistant".equals(m.optString("role", ""))) { mPreviewText = ""; return; }
+            final Object content = m.opt("content");
+            if (!(content instanceof org.json.JSONArray)) { mPreviewText = ""; return; }
+            final org.json.JSONArray parts = (org.json.JSONArray) content;
+            String lastReasoning = "";
+            String lastText = "";
+            for (int i = 0; i < parts.length(); i++) {
+                final org.json.JSONObject pp = parts.optJSONObject(i);
+                if (pp == null) continue;
+                final String pType = pp.optString("type", "");
+                final String pText = pp.optString("text", "");
+                if ("reasoning".equals(pType)) {
+                    if (!pText.isEmpty()) lastReasoning = pText;
+                } else if ("text".equals(pType)) {
+                    if (!pText.isEmpty()) lastText = pText;
+                }
+            }
+            String src = !lastReasoning.isEmpty() ? lastReasoning : lastText;
+            if (src.isEmpty()) { mPreviewText = ""; return; }
+            src = src.replace("\n", " ").replace("\r", " ").trim();
+            if (src.length() > 220) src = src.substring(src.length() - 220);
+            mPreviewText = src;
+        } catch (Exception e) {
+            App.log("PREVIEW errore: " + e.getMessage());
+            mPreviewText = "";
+        }
+    }
     private void stopMirror() {
         mMirrorStop = true;
         mMirrorRunId = null;
@@ -4176,28 +4421,47 @@ public class MainActivity extends AppCompatActivity {
                 "var rp = function(){" +
                 "  try { UnslothBridge.reportUrl(location.href); } catch(e){}" +
                 "  try {" +
-                "    var h = location.pathname + location.search + location.hash;" +
-                "    if (h.indexOf('/chat') >= 0 && window.__armKbLock) window.__armKbLock(5000);" +
-                "  } catch(e){}" +
-                "};" +
-                "window.__armKbLock = function(ms){" +
-                "  try {" +
-                "    if (!window.__kbLockInstalled) {" +
-                "      window.__kbLockInstalled = true;" +
-                "      document.addEventListener('focusin', function(e){" +
-                "        try {" +
-                "          if (Date.now() > (window.__kbLockUntil || 0)) return;" +
-                "          var t = e.target && e.target.tagName;" +
-                "          var ce = e.target && e.target.getAttribute && e.target.getAttribute('contenteditable');" +
-                "          if (t === 'INPUT' || t === 'TEXTAREA' || (ce && ce !== 'false')) {" +
-                "            try { e.target.blur(); } catch(e2) {}" +
-                "          }" +
-                "        } catch(e3) {}" +
-                "      }, true);" +
+                "    var p = location.pathname + location.search + location.hash;" +
+                "    if (p.indexOf('/chat') >= 0) {" +
+                "      window.__userComposerFocus = false;" +
+                "      window.__lastTapTarget = null;" +
+                "      window.__lastTap = 0;" +
                 "    }" +
-                "    window.__kbLockUntil = Date.now() + (ms || 5000);" +
                 "  } catch(e){}" +
                 "};" +
+                "window.__userComposerFocus = false;" +
+                "window.__lastTap = 0;" +
+                "window.__lastTapTarget = null;" +
+                "document.addEventListener('pointerdown', function(e2){" +
+                "  try {" +
+                "    var t = e2.target;" +
+                "    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || (t.getAttribute && t.getAttribute('contenteditable') && t.getAttribute('contenteditable') !== 'false'))) {" +
+                "      window.__userComposerFocus = true;" +
+                "      window.__lastTap = Date.now();" +
+                "      window.__lastTapTarget = t;" +
+                "    } else {" +
+                "      window.__userComposerFocus = false;" +
+                "      window.__lastTap = Date.now();" +
+                "      window.__lastTapTarget = t;" +
+                "    }" +
+                "  } catch(e3) {}" +
+                "}, true);" +
+                "document.addEventListener('focusin', function(e){" +
+                "  try {" +
+                "    var t = e.target;" +
+                "    if (!t) return;" +
+                "    var tag = t.tagName;" +
+                "    var ce = t.getAttribute && t.getAttribute('contenteditable');" +
+                "    var isComposer = tag === 'INPUT' || tag === 'TEXTAREA' || (ce && ce !== 'false');" +
+                "    if (!isComposer) return;" +
+                "    if (window.__userComposerFocus) return;" +
+                "    if (window.__lastTapTarget === t && (Date.now() - window.__lastTap) < 1500) {" +
+                "      window.__userComposerFocus = true;" +
+                "      return;" +
+                "    }" +
+                "    try { t.blur(); } catch(e2) {}" +
+                "  } catch(e3) {}" +
+                "}, true);" +
                 "var op = history.pushState, orp = history.replaceState;" +
                 "history.pushState = function(){ var r = op.apply(this, arguments); rp(); return r; };" +
                 "history.replaceState = function(){ var r = orp.apply(this, arguments); rp(); return r; };" +
@@ -4266,6 +4530,15 @@ public class MainActivity extends AppCompatActivity {
                 "    } else {" +
                 "      r.setAttribute('data-palette', p);" +
                 "    }" +
+                "    /* v3.7: applica anche dark/light + colorScheme -" +
+                "       theme-boot.js li scrive solo al primo paint, quindi" +
+                "       dopo un reload (cache azzerata) la pagina restava in" +
+                "       tema di sistema anche con l'utente in Chiaro. */" +
+                "    var dark = t === 'dark' ||" +
+                "        (t !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);" +
+                "    r.classList.toggle('dark', dark);" +
+                "    r.classList.toggle('light', !dark);" +
+                "    r.style.colorScheme = dark ? 'dark' : 'light';" +
                 "  }" +
                 "  UnslothBridge.appLog('THEME: ' + t + ' PALETTE: ' + p);" +
                 "} catch(e) {" +
@@ -4790,6 +5063,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         teardownNetworkCallback();
+        cancelWiFiWatchdog();
         // v3.0: chiusura: stesso marker di onStop, cosi un eventuale
         // processo morente non viene riavviato dal crash guard.
         sActivityAlive = false;
