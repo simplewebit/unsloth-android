@@ -188,6 +188,12 @@ public class MainActivity extends AppCompatActivity {
     // al banner "risposta pronta" per mostrare il thread giusto anche se
     // il lettore cambia chat mentre il run e' in corso.
     private volatile String mMyRunThreadId = null;
+    // Flag process-local: questo processo ha avviato o catturato un run
+    // (POST chat-runs / v1/chat/completions o poll /events). Il banner
+    // "risposta pronta" scatta solo per transizioni viste in questo
+    // processo: un valore letto dalle prefs di una sessione precedente non
+    // deve attivare il banner per un vecchio thread.
+    private volatile boolean mRunStartedInThisProcess = false;
     // v3.6.2: anteprima del ragionamento di un run esterno senza SSE (partito
     // dal desktop, senza chat-run): testo dell'ultimo messaggio assistant nel
     // thread, mostrato nel banner come segno che il sistema sta ragionando.
@@ -361,6 +367,13 @@ public class MainActivity extends AppCompatActivity {
     private volatile boolean mPollRunning = false;
     private volatile boolean mRunActive = false;
     private volatile String mSawActiveThread = "";
+    // Thread REALE del run attivo (thread_id letto da active-generations):
+    // per il banner "risposta pronta" a completione si usa questo quando il
+    // run gira in un'altra chat (mSawActiveThread resta la chat guardata).
+    // "" = il run e' nel thread corrente. Misto del fix del trigger: prima
+    // mSawActiveThread veniva etichettato con la chat aperta anche quando il
+    // run era altrove, e il banner usciva a caso (o non usciva nel caso utile).
+    private volatile String mRunOtherThread = "";
     private volatile long mLastAuthRefreshMs = 0;
     // URL della pagina WebView, aggiornata solo sui callback main-thread
     // (onPageStarted/Finished/CommitVisible e reportUrl). I thread di
@@ -405,7 +418,7 @@ public class MainActivity extends AppCompatActivity {
     private int mBlobChunkIndex;
     // Versione dell'app: incrementata a ogni build, usata nel check update
     // GitHub e nel User-Agent (non più mostrata a schermo).
-    static final String APP_VERSION = "3.7";
+    static final String APP_VERSION = "3.7.1";
 
     // v2: banner aggiornamento (check GitHub all'avvio, download nativo + install).
     private View updateBanner;
@@ -1131,6 +1144,7 @@ public class MainActivity extends AppCompatActivity {
                                 && !uStr.contains("/events")
                                 && !uStr.contains("/cancel");
                         if (isChatRunPost || isV1CompletionPost) {
+                            mRunStartedInThisProcess = true;
                             mGenStartMs = System.currentTimeMillis();
                             // v3.6.2: il thread in cui parte la generazione (anche
                             // per i run /v1/chat/completions, che non passano dal
@@ -1164,6 +1178,7 @@ public class MainActivity extends AppCompatActivity {
                             if (ej > 0) {
                                 String rid = rest2.substring(0, ej);
                                 if (!rid.isEmpty() && !rid.equals("undefined")) {
+                                    mRunStartedInThisProcess = true;
                                     mMyRunId = rid;
                                     mMyRunThreadId = currentThreadId();
                                     getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -1457,13 +1472,22 @@ public class MainActivity extends AppCompatActivity {
     // finisce (proprio o di un altro client). Tap -> apre la chat all'ultimo
     // messaggio; X -> nasconde solo il banner.
     private void showResponseReadyBanner(String tid, String title) {
-        if (responseBanner == null || tid == null || tid.isEmpty()) return;
+        if (responseBanner == null || tid == null || tid.isEmpty()) {
+            App.log("BANNER: saltato (view/tid nulli)");
+            return;
+        }
         // Se l'app e' in secondo piano, la "risposta pronta" la mostra solo
         // la notifica Android (GenService): il banner in-app resta nascosto.
         boolean foreground = getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getBoolean("app_foreground", false);
-        if (!foreground) return;
-        if (responseBanner.getVisibility() == View.VISIBLE && tid.equals(mResponseBannerThreadId)) return;
+        if (!foreground) {
+            App.log("BANNER: saltato, app non in primo piano (tocca la notifica)");
+            return;
+        }
+        if (responseBanner.getVisibility() == View.VISIBLE && tid.equals(mResponseBannerThreadId)) {
+            App.log("BANNER: gia' visibile per lo stesso thread");
+            return;
+        }
         // Se sto gia' nella chat di quel thread la risposta e' davanti agli
         // occhi: il banner e' superfluo, non lo mostro.
         if (tid.equals(currentThreadId())) {
@@ -3011,9 +3035,11 @@ public class MainActivity extends AppCompatActivity {
                                         if (!tid.isEmpty() && tid.equals(gt)) { active = true; break; }
                                     }
                                 }
-                                if (!active && tid.isEmpty()) {
-                                    // Nessun thread noto: qualsiasi run attivo
-                                    // conta (il backend elenca ogni run).
+                                if (!active) {
+                                    // Qualsiasi generazione attiva conta: il backend elenca ogni run (anche quelli avviati dal
+                                    // desktop, in un altro thread). Senza questo, mentre la generazione e' in corso in un
+                                    // altro thread, il check dichiarerebbe "finita" e posterebbe il banner "risposta pronta"
+                                    // per errore.
                                     active = gj.optInt("count", 0) > 0;
                                 }
                             }
@@ -3216,6 +3242,10 @@ public class MainActivity extends AppCompatActivity {
             boolean anyGen = false;
             boolean myGen = false;
             long threadStartMs = -1;
+            // Thread reale del run attivo, letto dalle voci di
+            // active-generations (thread_id): serve al banner "risposta
+            // pronta" per targeting la chat giusta a completione.
+            String runThread = "";
             java.net.HttpURLConnection gc = null;
             try {
                 java.net.URL gu = new java.net.URL(base + "/api/inference/active-generations");
@@ -3248,6 +3278,13 @@ public class MainActivity extends AppCompatActivity {
                                 threadStartMs = (long) (g.optDouble("started_at", 0.0) * 1000L);
                             }
                             if (!grid.isEmpty() && mId != null && mId.equals(grid)) myGen = true;
+                            // Thread reale del run: si preferisce l'entry del
+                            // run mio, altrimenti la prima entry in una chat
+                            // diversa da quella aperta.
+                            if (!gt.isEmpty()) {
+                                if (!tid.equals(gt) && runThread.isEmpty()) runThread = gt;
+                                if (mId != null && mId.equals(grid)) runThread = gt;
+                            }
                         }
                     }
                     if (gcount > 0) anyGen = true;
@@ -3259,14 +3296,56 @@ public class MainActivity extends AppCompatActivity {
             } finally {
                 if (gc != null) gc.disconnect();
             }
-            final boolean active = chatActive || genThreadMatch || anyGen;
+            // v3.6.3: stato del run MIO letto per id (GET /chat-runs/<id>).
+            // /active e' thread-scoped e la sua assenza non prova niente:
+            // il run visto solo dal thread di origine blippava, e il banner
+            // «risposta pronta» usciva immediato (10/12, test 1) o mai
+            // (test 2). Lo stato per id dice nero su bianco se il run e'
+            // in corso ('queued','running','cancelling') o finito.
+            boolean ownRunsActive = false;
+            boolean ownRunTerminal = false;
+            boolean ownStatusKnown = false;
+            if (mMyRunId != null && !mMyRunId.isEmpty()) {
+                java.net.HttpURLConnection oc = null;
+                try {
+                    java.net.URL ou = new java.net.URL(base + "/api/inference/chat-runs/"
+                            + java.net.URLEncoder.encode(mMyRunId, "UTF-8"));
+                    oc = (java.net.HttpURLConnection) ou.openConnection();
+                    oc.setRequestProperty("Authorization", "Bearer " + tok);
+                    oc.setConnectTimeout(15000);
+                    oc.setReadTimeout(20000);
+                    int ocode = oc.getResponseCode();
+                    if (ocode == 200) {
+                        java.io.BufferedReader obr = new java.io.BufferedReader(
+                                new java.io.InputStreamReader(oc.getInputStream(), "UTF-8"));
+                        StringBuilder osb = new StringBuilder();
+                        String oline;
+                        while ((oline = obr.readLine()) != null) osb.append(oline);
+                        org.json.JSONObject oj = new org.json.JSONObject(osb.toString());
+                        String status = oj.optString("status", "");
+                        ownStatusKnown = true;
+                        ownRunsActive = "queued".equals(status) || "running".equals(status)
+                                || "cancelling".equals(status);
+                        ownRunTerminal = !ownRunsActive;
+                    } else {
+                        App.log("RUN-POLL: stato run mio risponde " + ocode);
+                    }
+                } catch (Exception e3) {
+                    App.log("RUN-POLL: stato run mio errore " + e3.getMessage());
+                } finally {
+                    if (oc != null) oc.disconnect();
+                }
+            }
+            final boolean active = chatActive || genThreadMatch || anyGen || ownRunsActive;
             if (active) {
                 // v3.6.2: il timestamp persistito (v3.5.1) e' solo un suggerimento.
                 // Un run attivo in questo thread puo' essere nato da un altro
                 // dispositivo (timestamp stale di un run mio appena finito): il
                 // run e' "mio" solo se il server dice che e' nato entro 5 s
                 // dall'avvio da questo telefono (oppure id == mMyRunId).
-                final boolean myById = isMyRun(runs) || myGen;
+                // ownRunsActive: run di questo telefono visto solo dalla query
+                // sul suo stesso thread -> ancora in corso, resta «mio».
+                final boolean myById = isMyRun(runs) || myGen || ownRunsActive;
                 final boolean myByTs = !myById && isRecentGen()
                         && mMyRunThreadId != null && mMyRunThreadId.equals(tid)
                         && threadStartMs > 0 && threadStartMs <= mGenStartMs + 5000L;
@@ -3278,6 +3357,7 @@ public class MainActivity extends AppCompatActivity {
                     if (mRunActive) {
                         mRunActive = false;
                         mSawActiveThread = "";
+                        mRunOtherThread = "";
                         runOnUiThread(new Runnable() {
                             @Override
                             public void run() {
@@ -3290,6 +3370,11 @@ public class MainActivity extends AppCompatActivity {
                 } else {
                     // Run partito da un altro client: banner + blocco invio.
                     mSawActiveThread = tid;
+                    // Thread reale del run: "" quando il run e' davvero in
+                    // questa chat (chat-run o thread match); altrimenti il
+                    // thread_id letto da active-generations. Il banner di
+                    // completione usa questo per la chat giusta.
+                    mRunOtherThread = (chatActive || genThreadMatch) ? "" : runThread;
                     if (!mRunActive) {
                         mRunActive = true;
                         String segnale = chatActive ? "chat-run" : (genThreadMatch ? "thread match" : "fallback count>0");
@@ -3368,12 +3453,23 @@ public class MainActivity extends AppCompatActivity {
                 mPreviewText = "";
                 mPreviewThreadId = "";
 
-                // Nessun run attivo. Se l'id del "run mio" era salvato, il run
-                // e' appena finito: lo azzero (conta solo mentre e' ancora
-                // attivo, per riconoscerlo come mio nel poll /active).
-                final String myTid = mMyRunThreadId;
-                final boolean wasMyRun = mMyRunId != null && !mMyRunId.isEmpty();
-                if (wasMyRun) {
+                // Nessun run attivo. Il valore di "run mio" che arriva da una
+                // sessione precedente (startup, prefs) non deve far scattare
+                // il banner o riconoscere il run come mio: conta solo un run
+                // avviato/catturato in QUESTO processo. Il run mio di questo
+                // processo appena finito lo azzero comunque (conta solo
+                // mentre e' ancora attivo, per riconoscerlo come mio nel poll
+                // /active).
+                final boolean wasMyRun = mRunStartedInThisProcess
+                        && mMyRunId != null && !mMyRunId.isEmpty();
+                final String myTid = wasMyRun ? mMyRunThreadId : null;
+                // Run mio «dichiarato finito» dal server (stato per id), non
+                // dall'assenza dalle liste: e' questo che apre il banner.
+                // Se lo stato non e' leggibile (404/errore) vale la vecchia
+                // regola dell'assenza.
+                final boolean myDone = wasMyRun
+                        && (ownStatusKnown ? ownRunTerminal : true);
+                if ((mMyRunId != null || mMyRunThreadId != null) && myDone) {
                     mMyRunId = null;
                     mMyRunThreadId = null;
                     getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -3385,13 +3481,15 @@ public class MainActivity extends AppCompatActivity {
                 // in stato stazionario. Per un run in un altro thread
                 // sbattuto da qui dentro (mSawActiveThread) il banner guarda
                 // quel thread.
-                final boolean justFinished = wasMyRun || mRunActive;
+                final boolean justFinished = myDone || mRunActive;
                 if (justFinished) {
                     final String bannerTid = (wasMyRun && myTid != null
                             && !myTid.isEmpty())
                             ? myTid
-                            : (mRunActive && !tid.equals(mSawActiveThread))
-                                    ? mSawActiveThread : tid;
+                            : (mRunActive && !mRunOtherThread.isEmpty())
+                                    ? mRunOtherThread
+                                    : (mRunActive && !tid.equals(mSawActiveThread))
+                                            ? mSawActiveThread : tid;
                     final String bannerTitle = (bannerTid == null || bannerTid.isEmpty())
                             ? "" : fetchThreadTitle(base, tok, bannerTid);
                     App.log("RUN-POLL: risposta pronta (thread " + bannerTid + ")");
@@ -3403,6 +3501,7 @@ public class MainActivity extends AppCompatActivity {
                     // riguarda questa chat).
                     mRunActive = false;
                     mSawActiveThread = "";
+                    mRunOtherThread = "";
                     stopMirror();
                     mPreviewText = "";
                     mPreviewThreadId = "";
@@ -3422,6 +3521,7 @@ public class MainActivity extends AppCompatActivity {
                     // ri-sincronizzo la chat dal server.
                     mRunActive = false;
                     mSawActiveThread = "";
+                    mRunOtherThread = "";
                     stopMirror();
                     mPreviewText = "";
                     mPreviewThreadId = "";
@@ -3566,7 +3666,9 @@ public class MainActivity extends AppCompatActivity {
                         + ".unsloth-gen-sub{color:rgba(255,255,255,.85);font-size:clamp(10px,2.8vw,12px);margin-top:4px;text-align:center}';"
                         + "document.head.appendChild(st);window.__unslothGenStyle=true;}"
                         + "var c=document.querySelector('.unsloth-composer-surface');"
-                        + "if(!c)return 'no-surface';"
+                        + "if(!c)c=document.querySelector('.unsloth-composer-editor');"
+                        + "if(!c)c=document.querySelector('.aui-thread-viewport');"
+                        + "if(!c)c=document.body;"
                         + "var cr=c.getBoundingClientRect();"
                         + "function rr(e){if(!e)return null;"
                         + "var q=e.getBoundingClientRect();"
@@ -3640,8 +3742,9 @@ public class MainActivity extends AppCompatActivity {
             String js = "(function(){" +
                     "window.__unslothLock=" + lock + ";" +
                     "var s=document.querySelector('.aui-composer-send');" +
+                    "if(!s)s=document.querySelector('button[aria-label=\"Send message\"]');" +
                     "if(s){s.disabled=" + lock + ";}" +
-                    "var e=document.querySelector('.unsloth-composer-editor textarea');" +
+                    "var e=document.querySelector('.unsloth-composer-editor textarea,.unsloth-composer-editor [contenteditable=\"true\"],.unsloth-composer-editor [role=\"textbox\"]');" +
                     "if(e){e.readOnly=" + lock + ";" +
                     (lock ? "e.style.opacity='0.6';" : "e.style.opacity='';") + "}" +
                     "})();";
@@ -3693,7 +3796,10 @@ public class MainActivity extends AppCompatActivity {
         }
         mPreviewThreadId = tid;
         long now = System.currentTimeMillis();
-        if (now - mPreviewFetchMs < 1500L) return;
+        // v3.8 (05/12): il run esterno senza chat-run (desktop) non ha SSE: la
+        // preview arriva da GET /messages, quindi il fetch deve essere frequente
+        // (non ci si arricchisce da niente se il polling e' lento). 600 ms.
+        if (now - mPreviewFetchMs < 600L) return;
         mPreviewFetchMs = now;
         try {
             java.net.URL u = new java.net.URL(base + "/api/chat/threads/"
@@ -3717,20 +3823,22 @@ public class MainActivity extends AppCompatActivity {
             final Object content = m.opt("content");
             if (!(content instanceof org.json.JSONArray)) { mPreviewText = ""; return; }
             final org.json.JSONArray parts = (org.json.JSONArray) content;
-            String lastReasoning = "";
-            String lastText = "";
+            // v3.8 (05/12): il pezzo da mostrare e' l'ultimo del thread che ha
+            // testo (reasoning o text, l'ordine di stream): cosi il banner mostra
+            // sempre quello che sta scorrendo ORA, non il primo reasoning scritto
+            // a inizio run.
+            String src = "";
             for (int i = 0; i < parts.length(); i++) {
                 final org.json.JSONObject pp = parts.optJSONObject(i);
                 if (pp == null) continue;
                 final String pType = pp.optString("type", "");
                 final String pText = pp.optString("text", "");
-                if ("reasoning".equals(pType)) {
-                    if (!pText.isEmpty()) lastReasoning = pText;
-                } else if ("text".equals(pType)) {
-                    if (!pText.isEmpty()) lastText = pText;
+                if (pText.isEmpty()) continue;
+                if ("reasoning".equals(pType) || "thinking".equals(pType)
+                        || "text".equals(pType) || "output_text".equals(pType)) {
+                    src = pText;
                 }
             }
-            String src = !lastReasoning.isEmpty() ? lastReasoning : lastText;
             if (src.isEmpty()) { mPreviewText = ""; return; }
             src = src.replace("\n", " ").replace("\r", " ").trim();
             if (src.length() > 220) src = src.substring(src.length() - 220);
@@ -3838,8 +3946,48 @@ public class MainActivity extends AppCompatActivity {
                                                 if (choice != null) {
                                                     org.json.JSONObject delta = choice.optJSONObject("delta");
                                                     if (delta != null) {
-                                                        String content = delta.optString("content", "");
-                                                        if (!content.isEmpty()) {
+                                                        // v3.8 (05/12): il delta puo' portare anche il ragionamento
+                                                        // — o il markup <think>...</think> dentro content (anche a aperto, durante lo
+                                                        // streaming), o reasoning_content / reasoning_details (stesso formato che
+                                                        // l'SPA legge in Qa). Il testo fuori dai blocchi think e' il content vero.
+                                                        String text = delta.optString("content", "");
+                                                        if (text == null) text = "";
+                                                        // Separa i blocchi think (aperti e chiusi) dal testo.
+                                                        StringBuilder textBuf = new StringBuilder();
+                                                        String reasoning = "";
+                                                        while (true) {
+                                                            int open = text.indexOf("<think>");
+                                                            if (open == -1) { textBuf.append(text); break; }
+                                                            int close = text.indexOf("</think>", open + 7);
+                                                            textBuf.append(text.substring(0, open));
+                                                            if (close == -1) { reasoning += text.substring(open + 7); break; }
+                                                            reasoning += text.substring(open + 7, close);
+                                                            text = text.substring(close + 8);
+                                                        }
+                                                        String content = textBuf.toString();
+                                                        // + reasoning_content / reasoning_details (opzionali).
+                                                        String extra = delta.optString("reasoning_content", "");
+                                                        if (extra != null && !extra.isEmpty()) reasoning += extra;
+                                                        org.json.JSONArray rd = delta.optJSONArray("reasoning_details");
+                                                        if (rd != null) {
+                                                            for (int i = 0; i < rd.length(); i++) {
+                                                                org.json.JSONObject o = rd.optJSONObject(i);
+                                                                if (o != null) {
+                                                                    String t = o.optString("text", "");
+                                                                    if (!t.isEmpty()) reasoning += t;
+                                                                }
+                                                            }
+                                                        }
+                                                        if (!reasoning.isEmpty()) {
+                                                            synchronized (mMirrorText) {
+                                                                mMirrorText.append(reasoning);
+                                                                if (mMirrorText.length() > 200000) {
+                                                                    mMirrorText.delete(0, mMirrorText.length() - 200000);
+                                                                }
+                                                            }
+                                                            updateMirrorPreview();
+                                                        }
+                                                        if (content != null && !content.isEmpty()) {
                                                             synchronized (mMirrorText) {
                                                                 mMirrorText.append(content);
                                                                 if (mMirrorText.length() > 200000) {

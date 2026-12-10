@@ -29,3 +29,4 @@ start_server.ps1
 # OS / editor
 Thumbs.db
 .DS_Store
+graphify-out/

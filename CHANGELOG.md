@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.7.1
+
+- Fix: the "response ready" banner and notification now key on the run's own status (GET /api/inference/chat-runs/<id>) instead of the thread-scoped active list, which blipped away: no more instant false banner when switching chats mid-run, and no missing banner at the real end (10/12). The banner targets the thread the run started in, the run identity is cleared only after the server declares the run finished, and the banner's silent skips are logged (RUN-POLL/BANNER lines in crash.log).
+- Fix (05/12): the desktop-run banner preview always shows the latest streaming reasoning/text, not the first one written at run start; the /messages fetch re-throttled for the no-chat-run case. Reasoning/think markup is handled inside streamed deltas.
+- Fix (05/12): the composer lock also works with the new Studio composer (Send button aria-label, contenteditable/role=textbox).
+- Fix: the thin banner dark hairline is 1dp at item level (it used to paint the whole banner height).
+- Docs: REGOLE-DEPLOY adds the graphify update step after each release; `graphify-out/` gitignored.
+- Version: 3.7.1 / versionCode 25 everywhere (manifest, APP_VERSION, Credits page, changelog_current IT/EN).
+
 ## 3.7
 
 - Fix: phantom reply-ready notification/banner - if the run belongs to another session (e.g. started from the PC) that was not launched by this app, the app now checks /api/inference/active-generations (SYNC fallback: thread_id match or count > 0 with an empty tid) and no longer declares the run "done"; pollActiveRuns also recognizes the case via myByTs (threadStartMs vs mGenStartMs). No more false notifications.

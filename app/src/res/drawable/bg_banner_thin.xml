@@ -1,16 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- v3.5 (approvato da Mattia): barra sottile a riga singola, flat,
      niente radius, niente gradiente, niente ombra. In dark: una hairline
-     1dp verde in basso. Il drawable e' condiviso solo dal banner in-app. -->
+     1dp verde in basso. Il drawable e condiviso solo dal banner in-app.
+     Corretto 05/12: la hairline ha altezza 1dp a livello dell item del
+     layer-list (android:height), non dentro <size> della shape: dentro
+     la shape non limita lo item, che si estende a tutta la view
+     (renderizzava il colore hairline per tutta l altezza del banner). -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item>
         <shape android:shape="rectangle">
             <solid android:color="@color/banner_bg"/>
         </shape>
     </item>
-    <item android:bottom="0dp">
+    <item android:gravity="bottom" android:height="1dp">
         <shape android:shape="rectangle">
-            <size android:height="1dp"/>
             <solid android:color="@color/banner_hairline"/>
         </shape>
     </item>
