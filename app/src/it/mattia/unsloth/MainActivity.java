@@ -180,6 +180,9 @@ public class MainActivity extends AppCompatActivity {
     // generazione finita + rientro in primo piano non devono far reload.
     private static final long RESYNC_COOLDOWN_MS = 30 * 1000L;
     private volatile long mGenStartMs = 0;
+    // v3.7.4: quante volte un verdetto rinviato ha messo in coda un retest
+    // (cap 3); azzerata quando esce un verdetto certo (attiva o posta).
+    private volatile int mSyncRetestDepth = 0;
     // Id del run avviato da questo telefono (catturato dal polling
     // /chat-runs/<id>/events): cosi un run "mio" resta riconosciuto come mio
     // anche oltre la finestra di 10 min di isRecentGen() (run lunghi > 10 min).
@@ -366,6 +369,9 @@ public class MainActivity extends AppCompatActivity {
     private static final long APPROVAL_POLL_MS = 700;
     private volatile boolean mPollRunning = false;
     private volatile boolean mRunActive = false;
+    // v3.7.2: tick idle consecutivi del run-poll (debounce del verdetto
+    // «finito»: un solo tick non basta piu a dichiare «risposta pronta»).
+    private volatile int mIdleStreak = 0;
     private volatile String mSawActiveThread = "";
     // Thread REALE del run attivo (thread_id letto da active-generations):
     // per il banner "risposta pronta" a completione si usa questo quando il
@@ -418,7 +424,7 @@ public class MainActivity extends AppCompatActivity {
     private int mBlobChunkIndex;
     // Versione dell'app: incrementata a ogni build, usata nel check update
     // GitHub e nel User-Agent (non più mostrata a schermo).
-    static final String APP_VERSION = "3.7.1";
+    static final String APP_VERSION = "3.8";
 
     // v2: banner aggiornamento (check GitHub all'avvio, download nativo + install).
     private View updateBanner;
@@ -433,6 +439,7 @@ public class MainActivity extends AppCompatActivity {
 
     // v3.4: banner in-app "risposta pronta" + stato del thread che tiene.
     private View responseBanner;
+    private TextView responseBannerTitle;
     private TextView responseBannerSub;
     private String mResponseBannerThreadId = "";
 
@@ -457,6 +464,28 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         App.log("MainActivity.onCreate: inizio");
+        // v3.8: hook del service per il banner — a run finito, se
+        // siamo in primo piano compare il banner in-app «risposta
+        // pronta» (la notifica id 2 li' viene soppressa): 13/12 22:17,
+        // run su thread diverso, nessuna riga RUN-POLL e niente a video.
+        GenService.bannerHook = new GenService.DoneBannerHook() {
+            @Override
+            public void onDone(final String tid, final String title, final int mode) {
+                try {
+                    if (getSharedPreferences("unsloth", MODE_PRIVATE)
+                            .getBoolean("app_foreground", false)) {
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                showResponseReadyBanner(tid, title, mode);
+                            }
+                        });
+                    }
+                } catch (Exception e) {
+                    App.log("BANNER hook: " + e);
+                }
+            }
+        };
         super.onCreate(savedInstanceState);
         App.log("MainActivity.onCreate: super.onCreate ok");
         // v3.0: qui AppCompatDelegate ha gia' applicato il night mode
@@ -701,6 +730,7 @@ public class MainActivity extends AppCompatActivity {
             // v3.4: banner in-app "risposta pronta": tap -> apre la chat
             // all'ultimo messaggio; X -> nasconde solo il banner.
             responseBanner = findViewById(R.id.response_ready_banner);
+            responseBannerTitle = findViewById(R.id.response_ready_title);
             responseBannerSub = findViewById(R.id.response_ready_sub);
             View responseClose = findViewById(R.id.response_ready_close);
             if (responseBanner != null) {
@@ -1472,6 +1502,13 @@ public class MainActivity extends AppCompatActivity {
     // finisce (proprio o di un altro client). Tap -> apre la chat all'ultimo
     // messaggio; X -> nasconde solo il banner.
     private void showResponseReadyBanner(String tid, String title) {
+        showResponseReadyBanner(tid, title, 0);
+    }
+
+    // v3.8: mode 0 ok, 1 finito dopo errore+retry, 2 finito con errore —
+    // stesso modo della notifica: titolo e suffisso del banner seguono il
+    // run (13/12, Mattia: «gestisci solo la prima» asimmetria).
+    private void showResponseReadyBanner(String tid, String title, int mode) {
         if (responseBanner == null || tid == null || tid.isEmpty()) {
             App.log("BANNER: saltato (view/tid nulli)");
             return;
@@ -1488,12 +1525,9 @@ public class MainActivity extends AppCompatActivity {
             App.log("BANNER: gia' visibile per lo stesso thread");
             return;
         }
-        // Se sto gia' nella chat di quel thread la risposta e' davanti agli
-        // occhi: il banner e' superfluo, non lo mostro.
-        if (tid.equals(currentThreadId())) {
-            App.log("BANNER: thread gia' aperto, niente banner");
-            return;
-        }
+        // v3.8: banner sempre (Mattia 13/12): anche se si e' gia' nella
+        // chat del run il segnale resta — nessun caso senza nulla
+        // a video.
         // Banner in-app visibile: la notifica heads-up del sistema (id 2)
         // va via - il banner in-app e' la sola fonte di "risposta pronta"
         // che si vede quando l'app e' in primo piano.
@@ -1503,11 +1537,19 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception ignored) {
         }
         mResponseBannerThreadId = tid;
+        if (responseBannerTitle != null) {
+            responseBannerTitle.setText(mode == 2
+                    ? R.string.banner_ready_title_error
+                    : R.string.channel_done);
+        }
         if (responseBannerSub != null) {
-            String sub = (title == null || title.isEmpty())
+            String base = (title == null || title.isEmpty())
                     ? getString(R.string.banner_ready_sub_default)
                     : "\u00ab" + title + "\u00bb";
-            responseBannerSub.setText(sub);
+            String suffix = mode == 2
+                    ? getString(R.string.notif_ready_suffix_error)
+                    : (mode == 1 ? getString(R.string.notif_ready_suffix_retry) : "");
+            responseBannerSub.setText(base + suffix);
         }
         responseBanner.setVisibility(View.VISIBLE);
         updateBar();
@@ -2661,6 +2703,11 @@ public class MainActivity extends AppCompatActivity {
                 // Al rientro l'app e' in primo piano: riprovo l'avvio del service
                 // e poi verifico lo stato della generazione. entryViaNotification=true
                 // qui (schermo offline -> riacceso): genFinitaResync non scatta mai.
+                // v3.7.4: al rientro il run e' "avviato da poco" anche se
+                // mGenStartMs era stato azzerato dal poll in background:
+                // lo rinfresco per dare la grazia 10 s al check (12/13 13:13:
+                // rientro con la generazione in corso -> verdetto «finita» falso).
+                mGenStartMs = System.currentTimeMillis();
                 startGenServiceNow();
                 checkGenStatusAndResync(true);
             }
@@ -2960,6 +3007,30 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    // v3.7.3: stato del run per id (GET /api/inference/chat-runs/<id>):
+    // "" se non leggibile. Serve al verdetto «finita» su prova positiva.
+    private String fetchRunStatus(String base, String tok, String runId) {
+        try {
+            java.net.URL u = new java.net.URL(base + "/api/inference/chat-runs/"
+                    + java.net.URLEncoder.encode(runId, "UTF-8"));
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection) u.openConnection();
+            c.setRequestProperty("Authorization", "Bearer " + tok);
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(20000);
+            if (c.getResponseCode() != 200) return "";
+            java.io.BufferedReader r = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(c.getInputStream(), "UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = r.readLine()) != null) sb.append(line);
+            c.disconnect();
+            return new org.json.JSONObject(sb.toString()).optString("status", "");
+        } catch (Exception e) {
+            App.log("SYNC: stato run per id errore " + e.getMessage());
+            return "";
+        }
+    }
+
     private void genFinitaResync() {
         if (System.currentTimeMillis() - mGenResyncTs < 30 * 1000L) return;
         mGenResyncTs = System.currentTimeMillis();
@@ -3048,7 +3119,25 @@ public class MainActivity extends AppCompatActivity {
                             App.log("SYNC: active-generations errore " + e2.getMessage());
                         }
                     }
-                    final boolean finalActive = active;
+                    // v3.7.3: verdetto «finita» solo su prova positiva per il
+                    // run di questo telefono: stato per id letto prima del
+                    // verdetto (12/12 prova 2: rientro con il run ancora a
+                    // ragionare — liste blippate -> notifica falsa sopra).
+                    // Stato vivo -> attiva; terminale -> finita; non leggibile
+                    // o non terminale -> rinvio (la completione vera la posta
+                    // il service via SSE/FGS).
+                    final boolean ownRunHere = mMyRunId != null && !mMyRunId.isEmpty()
+                            && mMyRunThreadId != null && mMyRunThreadId.equals(tid);
+                    final String ownStatus = ownRunHere ? fetchRunStatus(base, tok, mMyRunId) : "";
+                    final boolean ownAlive = "queued".equals(ownStatus) || "running".equals(ownStatus)
+                            || "cancelling".equals(ownStatus);
+                    final boolean ownTerminal = "completed".equals(ownStatus) || "failed".equals(ownStatus)
+                            || "cancelled".equals(ownStatus);
+                    final boolean finalActive = active || ownAlive;
+                    // v3.7.4: avvio recente (<10 s) — il run non e' ancora
+                    // listabile; non dichiarare «finita» (12/12 e 12/13 13:13).
+                    final boolean recentStart = mGenStartMs > 0
+                            && System.currentTimeMillis() - mGenStartMs < 10000L;
                     // v3.1: se la generazione e' finita, leggo il titolo del
                     // thread cosi' la notifica "risposta pronta" mostra il nome
                     // della sessione (come fa GenService).
@@ -3057,13 +3146,50 @@ public class MainActivity extends AppCompatActivity {
                         @Override
                         public void run() {
                             if (finalActive) {
+                                mSyncRetestDepth = 0;
                                 App.log("SYNC: generazione ancora attiva, Studio si riconnette");
+                            } else if (recentStart || (ownRunHere && !ownTerminal)) {
+                                // v3.7.2/v3.7.3/v3.7.4: avvio recente, oppure il
+                                // run di questo telefono non risulta terminale —
+                                // non dichiarare «finita»: rinvio e retest dopo
+                                // 12 s (12/13 13:13: rientro con la generazione
+                                // in corso -> notifica falsa perche mGenStartMs
+                                // era 0 e le liste blippavano).
+                                App.log("SYNC: verdetto rinviato (avvio="
+                                        + (recentStart ? "recente" : "no")
+                                        + ", stato=\"" + ownStatus + "\", liste idle)");
+                                if (mSyncRetestDepth < 3) {
+                                    mSyncRetestDepth++;
+                                    final int attempt = mSyncRetestDepth;
+                                    new android.os.Handler(getMainLooper()).postDelayed(
+                                            new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    App.log("SYNC: retest dopo rinvio (tentativo "
+                                                            + attempt + ")");
+                                                    checkGenStatusAndResync(entryViaNotification);
+                                                }
+                                            }, 12000L);
+                                }
                             } else {
+                                mSyncRetestDepth = 0;
                                 // Generazione finita mentre eravamo via e il service
                                 // non l'ha mai segnata (non era partito): mando la
                                 // notifica "risposta pronta" e ri-sincronizzo.
-                                App.log("SYNC: generazione finita senza notifica, postResponseReady");
-                                GenService.postResponseReady(MainActivity.this, tid, title);
+                                // v3.8: se il service ha gia' segnato la fine
+                                // (gen_done_ts recente) la notifica e' passata:
+                                // non si duplica (13/12 21:37: il retest riposto
+                                // una notifica gia' inviata dal service).
+                                SharedPreferences doneP = getSharedPreferences(PREFS, MODE_PRIVATE);
+                                long doneTs = doneP.getLong("gen_done_ts", 0L);
+                                boolean alreadyNotified = doneTs > 0
+                                        && System.currentTimeMillis() - doneTs < 120000L;
+                                if (alreadyNotified) {
+                                    App.log("SYNC: service ha gia' segnalato la fine, notifica non duplicata");
+                                } else {
+                                    App.log("SYNC: generazione finita senza notifica, postResponseReady");
+                                    GenService.postResponseReady(MainActivity.this, tid, title);
+                                }
                                 showResponseReadyBanner(tid, title);
                                 if (!entryViaNotification) genFinitaResync();
                             }
@@ -3323,10 +3449,19 @@ public class MainActivity extends AppCompatActivity {
                         while ((oline = obr.readLine()) != null) osb.append(oline);
                         org.json.JSONObject oj = new org.json.JSONObject(osb.toString());
                         String status = oj.optString("status", "");
-                        ownStatusKnown = true;
+                        // v3.7.2: stati espliciti. Solo queued/running/cancelling
+                        // tengono il run vivo; «finito» solo per completed/
+                        // failed/cancelled (stesso set del resync). Un stato non
+                        // riconosciuto non dichiara niente (12/12: il falso banner
+                        // usciva 2-5 s dopo l'avvio del run).
                         ownRunsActive = "queued".equals(status) || "running".equals(status)
                                 || "cancelling".equals(status);
-                        ownRunTerminal = !ownRunsActive;
+                        ownRunTerminal = "completed".equals(status) || "failed".equals(status)
+                                || "cancelled".equals(status);
+                        ownStatusKnown = ownRunsActive || ownRunTerminal;
+                        if (!ownStatusKnown) {
+                            App.log("RUN-POLL: stato run mio non riconosciuto: " + status);
+                        }
                     } else {
                         App.log("RUN-POLL: stato run mio risponde " + ocode);
                     }
@@ -3338,6 +3473,7 @@ public class MainActivity extends AppCompatActivity {
             }
             final boolean active = chatActive || genThreadMatch || anyGen || ownRunsActive;
             if (active) {
+                mIdleStreak = 0;
                 // v3.6.2: il timestamp persistito (v3.5.1) e' solo un suggerimento.
                 // Un run attivo in questo thread puo' essere nato da un altro
                 // dispositivo (timestamp stale di un run mio appena finito): il
@@ -3448,8 +3584,16 @@ public class MainActivity extends AppCompatActivity {
                 // Nessun run attivo: pulisco anche il timestamp di avvio
                 // (stale una volta che il run e' finito, altrimenti isRecentGen()
                 // continuerebbe a mostrare il run come "mio" per 10 minuti).
-                mGenStartMs = 0;
-                getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove("gen_start_ms").apply();
+                // v3.7.2: dentro la finestra di grazia (primi 10 s dall'avvio)
+                // il timestamp RESTA, altrimenti inGrace di sotto leggerebbe
+                // sempre zero.
+                final boolean inGrace = mGenStartMs > 0
+                        && System.currentTimeMillis() - mGenStartMs < 10000L;
+                if (!inGrace) {
+                    mGenStartMs = 0;
+                    getSharedPreferences(PREFS, MODE_PRIVATE)
+                            .edit().remove("gen_start_ms").apply();
+                }
                 mPreviewText = "";
                 mPreviewThreadId = "";
 
@@ -3465,10 +3609,11 @@ public class MainActivity extends AppCompatActivity {
                 final String myTid = wasMyRun ? mMyRunThreadId : null;
                 // Run mio «dichiarato finito» dal server (stato per id), non
                 // dall'assenza dalle liste: e' questo che apre il banner.
-                // Se lo stato non e' leggibile (404/errore) vale la vecchia
-                // regola dell'assenza.
-                final boolean myDone = wasMyRun
-                        && (ownStatusKnown ? ownRunTerminal : true);
+                // v3.7.3: solo prova positiva — «finito» solo se lo stato per id
+                // dice completed/failed/cancelled. Stato non leggibile o
+                // sconosciuto -> rinvio (la completione vera la posta il service
+                // via SSE/FGS); meglio nessun banner che uno falso.
+                final boolean myDone = wasMyRun && ownRunTerminal;
                 if ((mMyRunId != null || mMyRunThreadId != null) && myDone) {
                     mMyRunId = null;
                     mMyRunThreadId = null;
@@ -3481,7 +3626,12 @@ public class MainActivity extends AppCompatActivity {
                 // in stato stazionario. Per un run in un altro thread
                 // sbattuto da qui dentro (mSawActiveThread) il banner guarda
                 // quel thread.
-                final boolean justFinished = myDone || mRunActive;
+                // v3.7.2: nessun verdetto «finito» nei primi 10 s dall'avvio e
+                // mai su un solo tick idle: due tick consecutivi (~6 s) prima
+                // del banner — un blip delle liste non basta piu.
+                mIdleStreak = inGrace ? 0 : mIdleStreak + 1;
+                final boolean justFinished = !inGrace && mIdleStreak >= 2
+                        && (myDone || mRunActive);
                 if (justFinished) {
                     final String bannerTid = (wasMyRun && myTid != null
                             && !myTid.isEmpty())
@@ -5217,6 +5367,8 @@ public class MainActivity extends AppCompatActivity {
         sActivityAlive = false;
         writeCrashGuardMarker("closed");
         stopRunPolling();
+        // v3.8: l'hook se ne va con l'attivita'.
+        GenService.bannerHook = null;
         stopApprovalPolling();
         stopMirror();
         if (mDownloadReceiver != null) {

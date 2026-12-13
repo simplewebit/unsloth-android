@@ -26,6 +26,16 @@ import org.json.JSONObject;
 //    (stesso flusso di KeepAliveService).
 public class GenService extends Service {
 
+    // v3.8: hook che MainActivity installa — a run finito il service
+    // consegna tid/title anche al banner in-app (unico segnale visibile
+    // in primo piano: la notifica id 2 e' soppressa li'). 13/12 22:17:
+    // run su thread diverso -> il poll non scatta e non si vede nulla.
+    public interface DoneBannerHook {
+        void onDone(String threadId, String title, int mode);
+    }
+
+    public static volatile DoneBannerHook bannerHook = null;
+
     // Channel della notifica ongoing "generazione in corso".
     private static final String CHAN = "gen_keepalive";
     // Channel della notifica "risposta pronta": id nuovo a IMPORTANCE_HIGH.
@@ -415,6 +425,15 @@ public class GenService extends Service {
         // il retry stesso e' finito in errore.
         int mode = mHadError ? 2 : (mErrorRetried ? 1 : 0);
         postResponseReady(this, mThreadId, mThreadTitle, mode);
+        // v3.8: il banner in primo piano pure — vedi DoneBannerHook.
+        DoneBannerHook hook = bannerHook;
+        if (hook != null) {
+            try {
+                hook.onDone(mThreadId, mThreadTitle, mode);
+            } catch (Exception e) {
+                App.log("GEN: bannerHook fallito: " + e);
+            }
+        }
         // A run completato l'errore non conta piu': tolgo la persistenza cosi'
         // la generazione successiva riparte pulita (solo un errore recente
         // dentro ERR_WINDOW_MS vale ancora come "premise di retry").

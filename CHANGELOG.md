@@ -1,5 +1,27 @@
 # Changelog
 
+## 3.8
+
+- Fix: the in-app "response ready" banner now always shows, even when the run finished on the chat you are already looking at (13/12). Evidence: crash.log 21:38 — run completed while the app was in the foreground on the same thread: system notification suppressed by design, banner skipped with "thread gia' aperto" → nothing on screen. The "thread already open" guard in `showResponseReadyBanner` is removed (Mattia: «banner sempre»).
+- Fix: the resume retest no longer reposts the notification when the service already marked the completion — `gen_done_ts` within 120 s means the service notified, so the SYNC final branch logs "notifica non duplicata" and skips `postResponseReady` (13/12 21:37: retest 2 reposted what the service had posted at 21:37:05). The banner still shows in that case (foreground = the banner is the only visible signal).
+- Fix: the in-app banner now fires from the service itself when a run completes (`DoneBannerHook` in `GenService`, installed by `MainActivity` only while in the foreground) — closes the 13/12 22:17 gap: run on a different thread, the SSE path posted only the notification (suppressed in the foreground) and the poll never fired (no `RUN-POLL` line in crash.log), so nothing appeared. The banner also reports the run mode: a run that ended in error shows the error title with the same suffix as the notification (Mattia: cover only this asymmetry).
+- Version: 3.8 / versionCode 30 everywhere (manifest, APP_VERSION, Credits page, changelog_current IT/EN).
+## 3.7.4
+
+- Fix: the false "response ready" notification after returning to the app while the generation is still running (12/13, 13:13). Evidence: crash.log — `13:11:42` run started (thread SdcOWoG), `13:13:49.928 onResume`, `13:13:49.944` resume path restarted the service (thread H6oE768), `13:13:50.482 SYNC: generazione finita senza notifica, postResponseReady` — false verdict 0.54 s after resume, run still generating; `mGenStartMs` was 0 (zeroed by the poll's idle branch in background, and the resume path never refreshed it) so the 10 s grace never applied, and the active lists blipped.
+- Fix: onResume's resume path now refreshes `mGenStartMs` before `startGenServiceNow()`/`checkGenStatusAndResync(true)`, restoring the 10 s grace on return.
+- Fix: the SYNC verdict defers with a retest after 12 s (cap 3, `mSyncRetestDepth`) instead of silently dropping — a provably-finished run still gets its notification (12 s later); the counter resets on active/post verdicts.
+- Version: 3.7.4 / versionCode 28 everywhere (manifest, APP_VERSION, Credits page, changelog_current IT/EN).
+## 3.7.3
+
+- Fix: "response ready" notification/banner fires only on positive proof — the run's own per-id status must say completed/failed/cancelled. Returning to the app while the run was still reasoning no longer shows a false notification when the active lists blip (12/12, second test): SYNC (onResume) reads the run's per-id status before the verdict — alive → "still active", terminal → notify, unreadable/non-terminal → defer; the poll declares my own run finished only on a terminal status (the real completion still arrives via the foreground service).
+- Version: 3.7.3 / versionCode 27 everywhere (manifest, APP_VERSION, Credits page, changelog_current IT/EN).
+
+## 3.7.2
+
+- Fix: the "response ready" banner no longer appears while the generation is still running (12/12): the finished verdict now waits a 10 s grace window after the run starts, needs two consecutive idle polls, and accepts only explicit terminal statuses (completed/failed/cancelled) — a 404 or unknown status no longer declares the run finished. The in-app SYNC check (returning to the app) gets the same grace window instead of declaring "finished without notification" 0.05 s after the run starts. Evidence: crash.log 10/12–12/12 — false banners 2.5–5 s after run start, and one on the wrong thread.
+- Version: 3.7.2 / versionCode 26 everywhere (manifest, APP_VERSION, Credits page, changelog_current IT/EN).
+
 ## 3.7.1
 
 - Fix: the "response ready" banner and notification now key on the run's own status (GET /api/inference/chat-runs/<id>) instead of the thread-scoped active list, which blipped away: no more instant false banner when switching chats mid-run, and no missing banner at the real end (10/12). The banner targets the thread the run started in, the run identity is cleared only after the server declares the run finished, and the banner's silent skips are logged (RUN-POLL/BANNER lines in crash.log).

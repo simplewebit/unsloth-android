@@ -64,7 +64,7 @@
     <string name="changelog_title">Changelog</string>
     <string name="close_changelog">Close</string>
     <!-- Novità della versione corrente: aggiornare a ogni nuova versione. -->
-    <string name="changelog_current">v3.7.1\n- Fix: the \"response ready\" banner and notification now key on the run\'s OWN status (GET /api/inference/chat-runs/&lt;id&gt;) instead of the thread-scoped active list, which blipped away: no more instant false banner when switching chats mid-run, and no missing banner at the real end (10/12).\n- Fix: the banner targets the thread the run started in; the run identity is cleared only after the server declares the run finished; the banner\'s silent skips are logged (RUN-POLL/BANNER lines in crash.log).\n- Fix (05/12): the desktop-run banner preview always shows the LATEST streaming reasoning/text, not the first one written at run start; the /messages fetch re-throttled for the no-chat-run case.\n- Fix (05/12): reasoning/think markup is handled inside streamed deltas.\n- Fix (05/12): the composer lock also works with the new Studio composer (Send button aria-label, contenteditable/role=textbox).\n- Fix: the thin banner dark hairline is 1dp at item level (it used to paint the whole banner height).\n- Version: 3.7.1 / versionCode 25 everywhere (manifest, APP_VERSION, Credits page).</string>
+    <string name="changelog_current">v3.8\n- Fix: the in-app "response ready" banner now always shows, even when the run finished on the chat you are already looking at (13/12) — no more silent case with nothing on screen. The resume retest no longer reposts the notification when the service already marked the completion (gen_done_ts)\n- Fix: the in-app banner now fires from the service itself when a run completes (DoneBannerHook in GenService, installed by MainActivity only while in the foreground) — closes the 13/12 22:17 gap: run on a different thread, nothing appeared. The banner also reports the run mode: an errored run shows the error title with the notification suffix.</string>
 
     <!-- Log panel -->
     <string name="download_log">Download log</string>
@@ -119,6 +119,7 @@
     <string name="channel_done">Reply ready</string>
     <string name="channel_done_desc">Notification when a generation is finished</string>
     <string name="banner_ready_sub_default">Generation finished</string>
+<string name="banner_ready_title_error">Generation ended in error</string>
     <string name="channel_approval">Confirmation needed</string>
     <string name="channel_approval_desc">Notification when the chat asks for a confirmation</string>
     <string name="notif_approval_title">Unsloth: confirmation needed</string>
