@@ -21,10 +21,10 @@ Dopo la build verifico sempre: `aapt2 dump xmltree <apk> --file AndroidManifest.
 
 ## 3. Con l'ok: carico tutto su GitHub
 - Push del sorgente su `main` (ramo locale `publish`, token da `secret_tmp\.credenziali.json` chiave `github_token`, mai stampato; PowerShell può dare exit 1 per stderr, verifico sempre via API il sha di main).
-- Creo la **release GitHub** con tag `vX.Y`: **changelog completo** (in inglese, stesso formato delle release precedenti) + **APK pronto** come asset (`Unsloth.apk`).
+- Creo la **release GitHub** con tag `vX.Y`: **changelog completo** (in inglese, stesso formato delle release precedenti) + **APK pronto** come asset (`Unsloth.apk`). Nome e body della release sempre in **inglese** (Mattia 14/12: «su github scrivi tutto in inglese sempre»).
 - Verifico la release via API (id, asset presente, URL download, dimensione/hash).
 - Aggiorno `STATO-LAVORO.md` e la `NOTE.md` della cartella task.
-- **Aggiorno il grafo graphify** (dal 07/12): dopo il commit/push della nuova versione, eseguo `graphify --update` in `2026-11-08-app-android-unsloth` così il grafo (graphify-out/graph.json, GRAPH_REPORT.md, graph.html) riflette il codice della release — la run successiva lo trova già aggiornato. Se il grafo non esiste o è stato cancellato, lo ricostruisco da zero (`graphify .`). Il grafo non va committato (gitignore).
+- **Aggiorno il grafo graphify** (dal 07/12): dopo il commit/push della nuova versione, eseguo `graphify update .` in `2026-11-08-app-android-unsloth` così il grafo (graphify-out/graph.json, GRAPH_REPORT.md, graph.html) riflette il codice della release — la run successiva lo trova già aggiornato. Se il grafo non esiste o è stato cancellato, lo ricostruisco da zero (`graphify .`). Il grafo non va committato (gitignore).
 
 ## Note operative
 - Stesso keystore: l'APK nuovo aggiorna in posto quello installato.

@@ -46,7 +46,7 @@
     <!-- Changelog (v3.2) -->
     <string name="changelog_title">Changelog</string>
     <string name="close_changelog">Chiudi</string>
-    <string name="changelog_current">v3.8.2
+    <string name="changelog_current">v3.8
 - Fix: il banner in-app «risposta pronta» resta nascosto anche quando il run finisce su una chat creata come chat nuova (14/12, Mattia): Studio tiene l\'URL della pagina su `?new=&lt;nonce>` e l\'id del thread non ci arriva mai, quindi il controllo stessa chat del 3.8.1 (parametro `thread` dell\'URL) non poteva vederlo. Il bridge new-thread ora registra la coppia nonce->thread e il banner la verifica quando l\'URL porta `?new=`.</string>
 
     <!-- Options panel -->

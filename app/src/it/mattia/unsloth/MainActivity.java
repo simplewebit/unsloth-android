@@ -424,7 +424,7 @@ public class MainActivity extends AppCompatActivity {
     private int mBlobChunkIndex;
     // Versione dell'app: incrementata a ogni build, usata nel check update
     // GitHub e nel User-Agent (non più mostrata a schermo).
-    static final String APP_VERSION = "3.8.2";
+    static final String APP_VERSION = "3.8";
 
     // v2: banner aggiornamento (check GitHub all'avvio, download nativo + install).
     private View updateBanner;
@@ -1539,7 +1539,7 @@ public class MainActivity extends AppCompatActivity {
             App.log("BANNER: stesso thread, niente banner");
             return;
         }
-        // v3.8.2: chat nuova - Studio tiene l'URL su ?new=<nonce> e l'id del
+        // v3.8: chat nuova - Studio tiene l'URL su ?new=<nonce> e l'id del
         // thread non ci finisce mai (nota v2.5 in injectUrlReporter), quindi
         // urlTid resta vuoto e la guardia qui sopra non basta: la stessa chat
         // si riconosce dalla coppia nonce->thread registrata da NEW-THREAD
@@ -2959,7 +2959,7 @@ public class MainActivity extends AppCompatActivity {
         return "";
     }
 
-    // v3.8.2: parametro `new` dell'URL della pagina (chat nuova: Studio lo
+    // v3.8: parametro `new` dell'URL della pagina (chat nuova: Studio lo
     // tiene in URL anche dopo la creazione del thread). Stesso schema di
     // threadIdFromPageUrl: stringa vuota = parametro assente.
     private String newChatIdFromPageUrl() {
@@ -4762,7 +4762,7 @@ public class MainActivity extends AppCompatActivity {
         // letto dalla risposta di POST /api/chat/threads: cosi "Torna alla
         // chat" riprende la chat nuova come ultima chat attiva.
         @JavascriptInterface
-        // v3.8.2: il bridge passa anche il nonce `new=` dell'URL (Studio tiene
+        // v3.8: il bridge passa anche il nonce `new=` dell'URL (Studio tiene
         // l'URL su ?new=<nonce> e l'id del thread non ci finisce mai): la
         // coppia nonce->thread serve al banner per riconoscere la stessa chat.
         public void reportNewThread(String id, String newId) {
