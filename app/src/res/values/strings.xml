@@ -64,7 +64,8 @@
     <string name="changelog_title">Changelog</string>
     <string name="close_changelog">Close</string>
     <!-- Novità della versione corrente: aggiornare a ogni nuova versione. -->
-    <string name="changelog_current">v3.8\n- Fix: the in-app "response ready" banner now always shows, even when the run finished on the chat you are already looking at (13/12) — no more silent case with nothing on screen. The resume retest no longer reposts the notification when the service already marked the completion (gen_done_ts)\n- Fix: the in-app banner now fires from the service itself when a run completes (DoneBannerHook in GenService, installed by MainActivity only while in the foreground) — closes the 13/12 22:17 gap: run on a different thread, nothing appeared. The banner also reports the run mode: an errored run shows the error title with the notification suffix.</string>
+    <string name="changelog_current">v3.8.2
+- Fix: the in-app \"response ready\" banner now also stays hidden when the run finished on a chat created as a new chat (14/12, Mattia) - Studio keeps the page URL on `?new=&lt;nonce>` and the thread id never reaches it, so the 3.8.1 same-chat check (URL `thread` parameter) could not see it. The new-thread bridge now records the nonce->thread pair and the banner checks it when the URL carries `?new=`.</string>
 
     <!-- Log panel -->
     <string name="download_log">Download log</string>

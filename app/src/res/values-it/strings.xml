@@ -46,7 +46,8 @@
     <!-- Changelog (v3.2) -->
     <string name="changelog_title">Changelog</string>
     <string name="close_changelog">Chiudi</string>
-    <string name="changelog_current">v3.8\n- Fix: il banner in-app «risposta pronta» ora compare sempre, anche quando il run finisce sulla chat che stai gia\' guardando (13/12): nessun caso piu senza nulla a video. Il retest del rientro non riposta piu la notifica se il service ha gia segnalato la fine (gen_done_ts)\n- Fix: il banner ora parte anche dal service al completamento del run (DoneBannerHook in GenService, installato da MainActivity solo in primo piano) — chiude il buco delle 22:17 del 13/12: run su thread diverso, nessuna riga RUN-POLL e niente a video. Il banner segnala pure il modo del run: una generazione finita con errore mostra il titolo di errore con il suffisso della notifica.</string>
+    <string name="changelog_current">v3.8.2
+- Fix: il banner in-app «risposta pronta» resta nascosto anche quando il run finisce su una chat creata come chat nuova (14/12, Mattia): Studio tiene l\'URL della pagina su `?new=&lt;nonce>` e l\'id del thread non ci arriva mai, quindi il controllo stessa chat del 3.8.1 (parametro `thread` dell\'URL) non poteva vederlo. Il bridge new-thread ora registra la coppia nonce->thread e il banner la verifica quando l\'URL porta `?new=`.</string>
 
     <!-- Options panel -->
     <string name="options_title">Opzioni</string>

@@ -424,7 +424,7 @@ public class MainActivity extends AppCompatActivity {
     private int mBlobChunkIndex;
     // Versione dell'app: incrementata a ogni build, usata nel check update
     // GitHub e nel User-Agent (non più mostrata a schermo).
-    static final String APP_VERSION = "3.8";
+    static final String APP_VERSION = "3.8.2";
 
     // v2: banner aggiornamento (check GitHub all'avvio, download nativo + install).
     private View updateBanner;
@@ -1525,9 +1525,38 @@ public class MainActivity extends AppCompatActivity {
             App.log("BANNER: gia' visibile per lo stesso thread");
             return;
         }
-        // v3.8: banner sempre (Mattia 13/12): anche se si e' gia' nella
-        // chat del run il segnale resta — nessun caso senza nulla
-        // a video.
+        // v3.8.1: stessa chat = nessun banner (Mattia 14/12): se il run è
+        // finito sulla chat gia' aperta a video, la risposta e' davanti
+        // agli occhi e il segnale e' superfluo. La decisione si prende solo
+        // sul parametro `thread` dell'URL della pagina (aggiornato a ogni
+        // navigazione, pushState compreso via reportUrl): parametro vuoto
+        // = lista chat / vista ignota, non la stessa chat, il banner resta
+        // (conserva i fix del 13/12: run su thread diverso e banner dal
+        // service). Niente fallback in prefs: portava il thread d'origine
+        // anche quando l'utente era altrove.
+        String urlTid = threadIdFromPageUrl();
+        if (!urlTid.isEmpty() && urlTid.equals(tid)) {
+            App.log("BANNER: stesso thread, niente banner");
+            return;
+        }
+        // v3.8.2: chat nuova - Studio tiene l'URL su ?new=<nonce> e l'id del
+        // thread non ci finisce mai (nota v2.5 in injectUrlReporter), quindi
+        // urlTid resta vuoto e la guardia qui sopra non basta: la stessa chat
+        // si riconosce dalla coppia nonce->thread registrata da NEW-THREAD
+        // (reportNewThread), confrontata con l'URL corrente della pagina.
+        if (urlTid.isEmpty()) {
+            String nonce = newChatIdFromPageUrl();
+            if (!nonce.isEmpty()) {
+                String pairNonce = getSharedPreferences(PREFS, MODE_PRIVATE)
+                        .getString("newchat_uuid", "");
+                String pairTid = getSharedPreferences(PREFS, MODE_PRIVATE)
+                        .getString("newchat_tid", "");
+                if (nonce.equals(pairNonce) && tid.equals(pairTid)) {
+                    App.log("BANNER: stesso thread (chat nuova), niente banner");
+                    return;
+                }
+            }
+        }
         // Banner in-app visibile: la notifica heads-up del sistema (id 2)
         // va via - il banner in-app e' la sola fonte di "risposta pronta"
         // che si vede quando l'app e' in primo piano.
@@ -2913,6 +2942,36 @@ public class MainActivity extends AppCompatActivity {
             // in background: il fallback resta l'avvio in onPause.
             App.log("GEN: avvio dal POST fallito " + e.getMessage());
         }
+    }
+
+    // v3.8.1: solo il parametro `thread` dell'URL corrente, senza fallback
+    // in prefs (vedi showResponseReadyBanner): stringa vuota = nessun
+    // parametro = la pagina non e' una chat con thread noto.
+    private String threadIdFromPageUrl() {
+        try {
+            String url = mPageUrl;
+            if (url != null && !url.isEmpty()) {
+                Uri u = Uri.parse(url);
+                String t = u.getQueryParameter("thread");
+                if (t != null && !t.isEmpty()) return t;
+            }
+        } catch (Exception e) {}
+        return "";
+    }
+
+    // v3.8.2: parametro `new` dell'URL della pagina (chat nuova: Studio lo
+    // tiene in URL anche dopo la creazione del thread). Stesso schema di
+    // threadIdFromPageUrl: stringa vuota = parametro assente.
+    private String newChatIdFromPageUrl() {
+        try {
+            String url = mPageUrl;
+            if (url != null && !url.isEmpty()) {
+                Uri u = Uri.parse(url);
+                String n = u.getQueryParameter("new");
+                if (n != null && !n.isEmpty()) return n;
+            }
+        } catch (Exception e) {}
+        return "";
     }
 
     private String currentThreadId() {
@@ -4703,12 +4762,22 @@ public class MainActivity extends AppCompatActivity {
         // letto dalla risposta di POST /api/chat/threads: cosi "Torna alla
         // chat" riprende la chat nuova come ultima chat attiva.
         @JavascriptInterface
-        public void reportNewThread(String id) {
+        // v3.8.2: il bridge passa anche il nonce `new=` dell'URL (Studio tiene
+        // l'URL su ?new=<nonce> e l'id del thread non ci finisce mai): la
+        // coppia nonce->thread serve al banner per riconoscere la stessa chat.
+        public void reportNewThread(String id, String newId) {
             if (id == null || id.isEmpty()) return;
             App.log("NEW-THREAD: " + id);
             mLastThread = id;
-            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                    .putString("last_thread", id).apply();
+            if (newId != null && !newId.isEmpty()) {
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putString("last_thread", id)
+                        .putString("newchat_uuid", newId)
+                        .putString("newchat_tid", id).apply();
+            } else {
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putString("last_thread", id).apply();
+            }
         }
     }
 
@@ -4783,7 +4852,9 @@ public class MainActivity extends AppCompatActivity {
                 "          if (r && r.ok) {" +
                 "            r.clone().json().then(function(d) {" +
                 "              if (d && typeof d.id === 'string') {" +
-                "                try { UnslothBridge.reportNewThread(d.id); } catch(e) {}" +
+                "                var mn = location.search.match(/[?&]new=([^&]+)/);" +
+                "                var nn = mn ? decodeURIComponent(mn[1]) : '';" +
+                "                try { UnslothBridge.reportNewThread(d.id, nn); } catch(e) {}" +
                 "              }" +
                 "            }).catch(function() {});" +
                 "          }" +

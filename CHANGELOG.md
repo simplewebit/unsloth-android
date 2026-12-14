@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.8.2
+
+- Fix: the in-app "response ready" banner also stays hidden when the run finished on a chat created as a new chat (14/12, Mattia: «É comparsa ugualmente guarda i log»): evidence crash.log 01:21 — run on `__LOCALID_AnuvTI4` started from a new chat, page URL stayed `chat?new=2af71a51-…` (Studio never puts the thread id in the URL — v2.5 note in `injectUrlReporter`), so `threadIdFromPageUrl()` returned "" and the 3.8.1 same-chat guard never fired; the banner showed anyway. The new-thread fetch hook now passes the `new` nonce to `reportNewThread(id, newId)` and the pair nonce->thread is saved in prefs (`newchat_uuid`/`newchat_tid`); `showResponseReadyBanner` checks it when the page URL carries `?new=` and the pair matches the run thread.
+- Version: 3.8.2 / versionCode 32 everywhere (manifest, APP_VERSION, Credits page, changelog_current IT/EN).
+
+## 3.8.1
+
+- Fix: the in-app "response ready" banner no longer shows when the run finished on the chat already open on screen (14/12, Mattia: «Ora il banner compare sempre anche se sono nella stessa chat. Si può evitare?»): the reply is already in front of you, the signal is superfluous. The old "thread already open" guard (removed in 3.8) comes back, but the verdict is taken only on the page's `thread` URL parameter — fresh on every navigation, pushState included via `reportUrl` — and an empty parameter (chat list, unknown view) counts as "not the same chat", so the banner still shows. No prefs fallback: that fallback kept carrying the originating thread while the user was elsewhere (13/12 evidence: 21:38 same-thread skip, 22:17 different-thread gap).
+- Version: 3.8.1 / versionCode 31 everywhere (manifest, APP_VERSION, Credits page, changelog_current IT/EN).
+
 ## 3.8
 
 - Fix: the in-app "response ready" banner now always shows, even when the run finished on the chat you are already looking at (13/12). Evidence: crash.log 21:38 — run completed while the app was in the foreground on the same thread: system notification suppressed by design, banner skipped with "thread gia' aperto" → nothing on screen. The "thread already open" guard in `showResponseReadyBanner` is removed (Mattia: «banner sempre»).
